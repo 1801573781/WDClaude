@@ -22,7 +22,8 @@ def _check() -> list:
         results.append((f"核心依赖 {m}", importlib.util.find_spec(m) is not None, ''))
 
     for group, mods in {'memory': ['numpy', 'faiss', 'openpyxl'],
-                        'search': ['requests', 'httpx']}.items():
+                        'search': ['requests', 'httpx'],
+                        'web': ['fastapi', 'uvicorn', 'websockets']}.items():
         for m in mods:
             results.append((f"可选依赖 [{group}] {m}",
                             importlib.util.find_spec(m) is not None, ''))

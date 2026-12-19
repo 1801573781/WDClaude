@@ -150,6 +150,11 @@ class SkillLoader:
         return self._scan()
 
 
+    def list_names(self) -> List[str]:
+        """L1: 返回所有 Skill 的名称列表。"""
+        return [meta["name"] for meta in self._scan()]
+
+
     def format_skills_prompt(self) -> str:
         """基于已扫描的元数据，生成系统提示词用的 Markdown 清单。
 

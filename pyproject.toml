@@ -17,8 +17,9 @@ dependencies = [
 [project.optional-dependencies]
 memory  = ["numpy", "faiss-cpu", "openpyxl"]      # 向量记忆 + Excel 报表
 search  = ["requests", "httpx"]                    # 联网搜索
-test    = ["pytest", "fastapi", "uvicorn", "httpx", "openpyxl"]  # A2A 测试链（v2.0 转正）
-all     = ["wdclaude[memory,search,test]"]
+web     = ["fastapi", "uvicorn", "websockets", "httpx"]  # Web UI 服务端（websockets 必需）
+test    = ["pytest", "fastapi", "uvicorn", "websockets", "httpx", "openpyxl"]  # A2A 测试链（v2.0 转正）
+all     = ["wdclaude[memory,search,web,test]"]
 
 [project.scripts]
 wdclaude = "wdclaude.__main__:main"     # ← 直接命令启动（设计文档第 6 章）

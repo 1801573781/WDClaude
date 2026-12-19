@@ -7,7 +7,24 @@ AskUserQuestion 工具核心实现。
 
 from __future__ import annotations
 
+from typing import Callable
+
 from wdclaude.cli import cli_print
+
+# 可替换的回答来源（Web UI 通过 set_answer_provider 注册；
+# CLI 不注册 -> 走原 cli_print 终端输入路径，行为逐字不变）
+_answer_provider: Callable[[str, list[str] | None], str] | None = None
+
+
+def set_answer_provider(provider: Callable[[str, list[str] | None], str] | None) -> None:
+    """注册/注销回答来源（provider 返回「用户原始输入文本」）。"""
+    global _answer_provider
+    _answer_provider = provider
+
+
+def get_answer_provider():
+    """返回当前已注册的回答来源（未注册为 None）。"""
+    return _answer_provider
 
 
 def ask_user_question(question: str, choices: list[str] | None = None) -> dict:
@@ -21,8 +38,13 @@ def ask_user_question(question: str, choices: list[str] | None = None) -> dict:
     Returns:
         dict: {"role": "user", "content": "[USER_ANSWER] 用户输入的回答内容"}
     """
-    # 委托 CLI 层渲染问题并获取用户原始输入
-    raw_input = cli_print.print_ask_user_question(question, choices)
+    # 优先使用已注册的回答来源（Web UI）；未注册时走原终端输入路径
+    if _answer_provider is not None:
+        raw_input = _answer_provider(question, choices)
+        raw_input = "" if raw_input is None else str(raw_input)
+    else:
+        # 委托 CLI 层渲染问题并获取用户原始输入
+        raw_input = cli_print.print_ask_user_question(question, choices)
 
     # 编号映射：如果提供了 choices 且用户输入的是有效编号，映射为对应选项文本
     user_answer = raw_input

@@ -1,0 +1,122 @@
+/** REST 客户端：统一处理鉴权、错误与 JSON 解析。 */
+
+export interface ApiError {
+  code: string
+  message: string
+  detail?: string
+}
+
+export class ApiException extends Error {
+  status: number
+  code: string
+  detail?: string
+
+  constructor(status: number, code: string, message: string, detail?: string) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.detail = detail
+  }
+}
+
+async function parse<T>(response: Response): Promise<T> {
+  let body: any = null
+  const text = await response.text()
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = { message: text }
+    }
+  }
+  if (!response.ok) {
+    const code = body?.code || `HTTP_${response.status}`
+    const message = body?.message || response.statusText || '请求失败'
+    throw new ApiException(response.status, code, message, body?.detail)
+  }
+  if (body && typeof body === 'object' && 'data' in body && body.ok !== undefined) {
+    return body.data as T
+  }
+  return body as T
+}
+
+export async function apiGet<T = any>(path: string): Promise<T> {
+  const response = await fetch(path, {
+    method: 'GET',
+    credentials: 'include',
+  })
+  return parse<T>(response)
+}
+
+export async function apiPost<T = any>(path: string, payload?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload ?? {}),
+  })
+  return parse<T>(response)
+}
+
+export async function apiDelete<T = any>(path: string): Promise<T> {
+  const response = await fetch(path, {
+    method: 'DELETE',
+    credentials: 'include',
+  })
+  return parse<T>(response)
+}
+
+/* ---------- 业务接口 ---------- */
+
+export const Rest = {
+  health: () => apiGet('/api/health'),
+  me: () => apiGet<{ authenticated: boolean; auth_enabled: boolean }>('/api/auth/me'),
+  login: (password: string) => apiPost<{ token: string; expires_at: number }>('/api/auth/login', { password }),
+  logout: () => apiPost('/api/auth/logout'),
+
+  listConversations: () => apiGet<{ items: any[]; total: number }>('/api/conversations'),
+  createConversation: (title = '新会话', project_root = '') =>
+    apiPost<{ conversation: any; id: string }>('/api/conversations', { title, project_root }),
+  getConversation: (id: string) => apiGet<{ conversation: any }>(`/api/conversations/${id}`),
+  deleteConversation: (id: string) => apiDelete(`/api/conversations/${id}`),
+  renameConversation: (id: string, title: string) =>
+    apiPost(`/api/conversations/${id}/rename`, { title }),
+
+  sendMessage: (id: string, message: string) =>
+    apiPost(`/api/conversations/${id}/message`, { message }),
+  interrupt: (id: string) => apiPost(`/api/conversations/${id}/interrupt`),
+  answer: (id: string, request_id: string, answer: string) =>
+    apiPost(`/api/conversations/${id}/answer`, { request_id, answer }),
+  runCommand: (id: string, command: string, argument = '') =>
+    apiPost(`/api/conversations/${id}/command`, { command, argument }),
+  events: (id: string, afterSeq = 0) =>
+    apiGet<{ events: any[]; last_seq: number }>(`/api/conversations/${id}/events?after_seq=${afterSeq}`),
+  tokens: (id: string) => apiGet(`/api/conversations/${id}/tokens`),
+  exportConversation: (id: string, format = 'md') =>
+    apiPost<{ path: string; format: string }>(`/api/conversations/${id}/export`, { format }),
+
+  commands: () => apiGet<{ commands: string[]; total: number }>('/api/utils/commands'),
+  skills: () => apiGet<{ skills: any[]; total: number }>('/api/utils/skills'),
+  config: () => apiGet<{ config: any }>('/api/utils/config'),
+
+  projectTree: (path = '', depth = 3) =>
+    apiGet<{ tree: any }>(`/api/project/tree?path=${encodeURIComponent(path)}&depth=${depth}`),
+  projectFile: (path: string) => apiGet(`/api/project/file?path=${encodeURIComponent(path)}`),
+  projectRoot: () => apiGet<{ project_root: string }>('/api/project/root'),
+
+  artifactPreview: (path: string) => apiGet(`/api/artifacts?path=${encodeURIComponent(path)}`),
+  artifactDownloadUrl: (path: string) => `/api/artifacts/download?path=${encodeURIComponent(path)}`,
+
+  memoryStats: () => apiGet('/api/memory/stats'),
+  memoryEntries: (limit = 100) => apiGet<{ entries: any[] }>(`/api/memory/entries?limit=${limit}`),
+  memoryRecall: (query: string) => apiPost('/api/memory/recall', { query }),
+  memoryAction: (action: string) => apiPost(`/api/memory/${action}`),
+
+  bugStats: () => apiGet('/api/bugs/stats'),
+  bugList: (limit = 100) => apiGet<{ items: any[] }>(`/api/bugs?limit=${limit}`),
+  bugRecall: (query: string) => apiPost('/api/bugs/recall', { query }),
+  bugAction: (action: string) => apiPost(`/api/bugs/${action}`),
+
+  triggerTest: (kind: string, payload: any = {}) => apiPost(`/api/tests/${kind}`, payload),
+  testKinds: () => apiGet<{ kinds: string[] }>('/api/tests/kinds'),
+}

@@ -1,0 +1,191 @@
+"""FastAPI 应用装配（规格第 10 节 / 6.1）。
+
+职责：
+- 创建 FastAPI app
+- 装配服务层依赖（SessionManager / CommandService / ArtifactService / ProjectService / Auth）
+- 注册 REST 路由与 WebSocket 端点
+- 挂载前端静态资源（若已构建）
+- 提供 ``run_web_server(host, port)`` 启动入口
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .adapters import ask_user_bridge
+from .auth import get_auth
+from .routes import init_deps
+from .routes import artifacts as artifacts_route
+from .routes import auth as auth_route
+from .routes import bugs as bugs_route
+from .routes import conversations as conversations_route
+from .routes import memory as memory_route
+from .routes import project as project_route
+from .routes import tests as tests_route
+from .routes import utils as utils_route
+from .service.artifact_service import ArtifactService
+from .service.command_service import CommandService
+from .service.project_service import ProjectService
+from .service.session_manager import SessionManager
+from .storage import repo_root
+from .ws import events as ws_events
+
+__all__ = ["create_app", "run_web_server"]
+
+
+def _frontend_dist() -> Optional[Path]:
+    """返回前端构建产物目录（若存在）。"""
+
+    candidate = repo_root() / "frontend" / "dist"
+    if candidate.exists() and candidate.is_dir():
+        return candidate
+    return None
+
+
+def create_app(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    password: Optional[str] = None,
+) -> FastAPI:
+    """创建并装配 FastAPI 应用。"""
+
+    app = FastAPI(title="WDClaude Web UI", version=__version__)
+
+    # ===== 服务层装配 =====
+    projects = ProjectService()
+    artifacts = ArtifactService(projects)
+    commands = CommandService(projects, artifacts)
+    sessions = SessionManager()
+    auth = get_auth(password=password)
+
+    init_deps(sessions, commands, projects, artifacts, auth)
+    from .routes import deps as deps_container
+
+    deps_container.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    deps_container.version = __version__
+
+    # ===== AskUserQuestion 回答桥 =====
+    ask_user_bridge.get_default_bridge().install()
+
+    # ===== 中间件 =====
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"] if host in {"127.0.0.1", "localhost"} else [],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # ===== 路由注册 =====
+    app.include_router(auth_route.router)
+    app.include_router(conversations_route.router)
+    app.include_router(project_route.router)
+    app.include_router(artifacts_route.router)
+    app.include_router(memory_route.router)
+    app.include_router(bugs_route.router)
+    app.include_router(tests_route.router)
+    app.include_router(utils_route.router)
+    app.include_router(ws_events.router)
+
+    # ===== 全局异常处理 =====
+    @app.exception_handler(Exception)
+    async def _unhandled(request, exc):  # noqa: ANN001
+        return JSONResponse(
+            status_code=500,
+            content={"code": "INTERNAL_ERROR", "message": str(exc), "detail": ""},
+        )
+
+    # ===== 前端静态资源 =====
+    dist = _frontend_dist()
+    if dist is not None:
+        assets = dist / "assets"
+        if assets.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+
+        @app.get("/")
+        async def index() -> FileResponse:
+            return FileResponse(str(dist / "index.html"))
+
+        dist_root = dist.resolve()
+
+        @app.get("/{full_path:path}")
+        async def spa_fallback(full_path: str) -> FileResponse:
+            """优先返回 dist 内静态文件，其余回退到 index.html（API 路径除外）。"""
+
+            if full_path.startswith("api/") or full_path.startswith("ws/"):
+                return JSONResponse(
+                    status_code=404,
+                    content={"code": "NOT_FOUND", "message": "接口不存在", "detail": full_path},
+                )
+            candidate = (dist_root / full_path).resolve()
+            if candidate.is_file() and dist_root in candidate.parents:
+                return FileResponse(str(candidate))
+            return FileResponse(str(dist_root / "index.html"))
+
+    return app
+
+
+def run_web_server(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    password: Optional[str] = None,
+) -> None:
+    """启动 Web 服务（uvicorn）。"""
+
+    import uvicorn
+
+    app = create_app(host=host, port=port, password=password)
+
+    backend = websocket_backend()
+    if not backend:
+        print("=" * 60)
+        print("[警告] 未检测到 WebSocket 后端库（websockets / wsproto）。")
+        print("      uvicorn 会拒绝 WebSocket 升级请求，实时推送不可用。")
+        print("      （前端会自动降级为 HTTP 轮询，仍可使用，但建议安装）")
+        print("      修复：pip install websockets")
+        print("=" * 60)
+    else:
+        print(f"WDClaude Web UI 已启动： http://{host}:{port}  (ws backend: {backend})")
+
+    auth = get_auth(password=password)
+    generated = auth.consume_generated_password()
+    if generated:
+        print("=" * 60)
+        print("WDClaude Web UI 首次启动，已生成访问口令：")
+        print(f"  口令: {generated}")
+        print(f"  地址: http://{host}:{port}")
+        print("  口令哈希已保存至 .wdclaude/config/webui.yaml")
+        print("=" * 60)
+    elif password:
+        print("=" * 60)
+        print("Web UI 访问口令已按 --web-password 设置，并写入 .wdclaude/config/webui.yaml")
+        print(f"  地址: http://{host}:{port}")
+        print("=" * 60)
+    else:
+        print(f"Web UI 地址: http://{host}:{port}")
+        print("  访问口令使用 .wdclaude/config/webui.yaml 中保存的哈希。")
+        print("  忘记口令？加参数 --web-password 新口令 重启即可重置，或删除该文件后重启（会生成新口令并打印）。")
+
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+def websocket_backend() -> str:
+    """返回可用的 WebSocket 后端库名（uvicorn 需要其一），缺失返回空串。"""
+
+    import importlib
+
+    for name in ("websockets", "wsproto"):
+        try:
+            importlib.import_module(name)
+            return name
+        except Exception:  # noqa: BLE001
+            continue
+    return ""

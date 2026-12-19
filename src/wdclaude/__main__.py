@@ -103,6 +103,30 @@ def main():
         help='显示版本号并退出'
     )
     parser.add_argument(
+        '--web',
+        action='store_true',
+        default=False,
+        help='启动 Web UI 服务（FastAPI + WebSocket）'
+    )
+    parser.add_argument(
+        '--host',
+        type=str,
+        default='127.0.0.1',
+        help='Web UI 监听地址（默认 127.0.0.1）'
+    )
+    parser.add_argument(
+        '--port',
+        type=int,
+        default=8765,
+        help='Web UI 监听端口（默认 8765）'
+    )
+    parser.add_argument(
+        '--web-password',
+        type=str,
+        default=None,
+        help='Web UI 访问口令：设置后立即生效并持久化到 webui.yaml（忘记口令时用它重置）'
+    )
+    parser.add_argument(
         'command',
         nargs='?',
         default=None,
@@ -138,6 +162,14 @@ def main():
     if args.command is not None:
         print(f"未知子命令：{args.command}（可用：doctor）")
         sys.exit(1)
+
+    # ── Web UI 启动（--web）──
+    if args.web:
+        from wdclaude.bootstrap import ensure_first_run
+        ensure_first_run(interactive=True)
+        from wdclaude.webui.server import run_web_server
+        run_web_server(host=args.host, port=args.port, password=args.web_password)
+        return
 
     # v2.0（启动即项目）：无场景检测、无 B 覆盖参数——cwd 即 B，
     # 修改目标由用户对话指令中的路径决定。

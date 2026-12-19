@@ -28,6 +28,13 @@ def ensure_first_run(interactive: bool = True) -> None:
         print("[WDClaude] 请编辑填写 API Key（将 *** 替换为真实密钥），"
               "或设置环境变量 WDCLAUDE_API_KEY")
 
+    # 品牌 logo 自愈：版本库内放在包默认资源中，项目数据目录缺失时自动补拷
+    logo_src = paths.pkg_defaults / 'logo' / 'wdclaude.png'
+    logo_dst = paths.data_root / 'logo' / 'wdclaude.png'
+    if logo_src.exists() and not logo_dst.exists():
+        logo_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(logo_src, logo_dst)
+
     if not first_run:
         return
 

@@ -29,6 +29,152 @@ _ATTR_SEQ = r'(?:[a-zA-Z_][\w-]*\s*=\s*"[^"]*"\s*)+'
 _ATTR_SEQ_LOOSE = r"""(?:[a-zA-Z_][\w-]*\s*=\s*["'][^"']*["']\s*)+"""
 
 
+# ======================== DSML 函数调用标记归一化（wc-5 现场） ========================
+# DeepSeek 系模型有时不走项目的 XML 工具协议，而是输出服务端工具调用标记
+# （DSML 形态：标记内嵌调用名与参数块）。此类文本 strict/loose/lenient 均解析
+# 不出工具 → 工具不执行，原始标记被当作正文展示给用户（wc-5 现场）。
+# 处置：parse_tools 入口先把调用块翻译为项目标准 XML 工具标签，再走既有解析链；
+# 翻译成功的调用与原生 XML 调用行为一致。
+# 注：标记中的竖线为全角 U+FF5C 或 ASCII 竖线，此处用转义/类拼装，
+# 避免源码中出现完整标记字面量（文件内容本身会被其他解析逻辑读取）。
+
+_DSML_BAR = "[\uff5c|]"
+_DSML_MARK = r'<\s*/?\s*' + _DSML_BAR + r'{1,2}\s*DSML\s*' + _DSML_BAR + r'{1,2}\s*'
+# 任意 DSML 标记（包裹/闭合），用于残留清理
+_DSML_TAG_RE = re.compile(_DSML_MARK + r'[A-Za-z_][\w-]*\s*>', re.IGNORECASE)
+# invoke 开标签：DSML 标记 + invoke name="tool_name" 属性
+_DSML_INVOKE_OPEN_RE = re.compile(
+    _DSML_MARK + r'invoke\s*(?P<attrs>[^>]*)>', re.IGNORECASE)
+# invoke 块边界：invoke / calls / function_calls 的开或闭标签
+_DSML_BOUNDARY_RE = re.compile(
+    _DSML_MARK + r'(?:invoke|function_calls|calls)\s*>', re.IGNORECASE)
+# 参数块：<｜DSML｜ parameter name="key">值</｜DSML｜ parameter>
+# 或 <parameter name="key">值</parameter>（DSML 前缀可缺省）
+_DSML_PARAM_RE = re.compile(
+    r'(?:' + _DSML_MARK + r'|<\s*)parameter\b(?P<attrs>[^>]*)>(?P<value>.*?)'
+    r'(?:' + _DSML_MARK + r'|<\s*/\s*)parameter\s*>',
+    re.DOTALL | re.IGNORECASE)
+
+
+def _normalize_dsml_choices(value: str) -> str:
+    """DSML 的 choices 参数归一化：支持 JSON 数组形态（["A","B"] -> A,B）。"""
+    text = (value or "").strip()
+    if text.startswith("["):
+        text = re.sub(r"[\[\]\"']", "", text)
+        text = re.sub(r'\s*,\s*', ',', text).strip()
+    return text
+
+
+def _dsml_quote(v) -> str:
+    """属性值归一化：双引号换单引号，避免破坏 _ATTR_SEQ 的双引号属性匹配。"""
+    return str(v).replace('"', "'")
+
+
+def _dsml_build_tool_xml(tag: str, params: dict) -> str:
+    """把 DSML 参数表翻译为项目标准 XML 工具标签文本。"""
+    def _attrs(keys):
+        parts = []
+        for k in keys:
+            v = params.get(k)
+            if v is not None and str(v).strip() != "":
+                parts.append(f'{k}="{_dsml_quote(v)}"')
+        return " ".join(parts)
+
+    if tag in _CONTAINER_TAGS:
+        attrs = _attrs(("path", "summary"))
+        if tag == "str_replace":
+            body = (f"<old>{params.get('old', '')}</old>\n"
+                    f"<new>{params.get('new', '')}</new>")
+        elif tag == "bash":
+            body = params.get("command", params.get("content", ""))
+        elif tag == "done":
+            body = params.get("message", params.get("content", ""))
+        else:  # create / todowrite
+            body = params.get("content", "")
+        open_tag = f"<{tag} {attrs}>" if attrs else f"<{tag}>"
+        return f"{open_tag}{body}</{tag}>"
+
+    # 自闭合工具：DSML 参数全量展开为属性
+    attrs = _attrs(list(params.keys()))
+    return f"<{tag} {attrs}/>" if attrs else f"<{tag}/>"
+
+
+def _normalize_dsml_tool_markup(response: str) -> str:
+    """把 DSML 函数调用标记翻译为项目标准 XML 工具标签（parse_tools 入口预处理）。
+
+    覆盖三类现场（wc-5 / wc-6）：
+    1) 完整调用块：invoke + parameter 块 -> 标准 XML 工具标签；
+    2) 内联属性形态：<... invoke name="file_view" path="..." limit="80"/>；
+    3) 孤立残留：正文里只剩 </... parameter>、</... invoke>、</... calls>
+       （模型在输出标准 XML 之后又追加了 DSML 闭合标签，此前被当作正文展示）。
+
+    只要文本中出现 DSML 关键字就介入；翻译后残留标记统一清理。
+    未命中时原样返回（零开销、零回归）。
+    """
+    if not response or "dsml" not in response.lower():
+        return response
+
+    opens = list(_DSML_INVOKE_OPEN_RE.finditer(response))
+    replacements = []  # (start, end, new_text)
+    for idx, m in enumerate(opens):
+        attrs = m.group("attrs") or ""
+        name = (_extract_attr_lenient(attrs, "name") or "").strip().strip('"').strip("'")
+        tag = name.split(".")[-1].strip() if name else ""
+        if not tag or tag not in _ALL_XML_TAGS:
+            continue
+
+        body_start = m.end()
+        # 块尾候选：下一个 invoke / calls / function_calls 的开或闭标签，或串尾，取最近者
+        # （注意：不能用「任意 DSML 标签」定界，否则 </parameter> 会把
+        #  多参数块截断，导致只解析到第一个参数）
+        next_boundary = _DSML_BOUNDARY_RE.search(response, body_start)
+        if next_boundary is not None:
+            body_end = next_boundary.start()
+            # 闭合标签一并吞掉；新的 invoke 开标签交由下一轮循环处理
+            boundary_text = next_boundary.group(0)
+            is_closing = bool(re.match(r'<\s*/', boundary_text))
+            span_end = next_boundary.end() if is_closing else next_boundary.start()
+        else:
+            body_end, span_end = len(response), len(response)
+        # 相邻 invoke 开标签更近时的边界保护（极端畸形输出）
+        if idx + 1 < len(opens) and opens[idx + 1].start() < body_end:
+            body_end = span_end = opens[idx + 1].start()
+
+        body = response[body_start:body_end]
+
+        # 内联属性形态（invoke 上直接带 path/limit/offset 等，而不是 parameter 块）
+        params = {}
+        for am in re.finditer(r'(?<![\w-])([a-zA-Z_][\w-]*)\s*=\s*"([^"]*)"', attrs):
+            key, val = am.group(1), am.group(2)
+            if key != "name":
+                params[key] = val
+
+        # parameter 块（更正式的形态）：覆盖内联属性中的同名项
+        for pm in _DSML_PARAM_RE.finditer(body):
+            pname = (_extract_attr_lenient(pm.group("attrs"), "name") or "").strip().strip('"').strip("'")
+            if not pname:
+                continue
+            value = pm.group("value")
+            if pname == "choices":
+                value = _normalize_dsml_choices(value)
+            params[pname] = value
+
+        replacements.append((m.start(), span_end, _dsml_build_tool_xml(tag, params)))
+
+    converted = response
+    for start, end, new_text in sorted(replacements, reverse=True):
+        converted = converted[:start] + new_text + converted[end:]
+
+    # 清理残留 DSML 包裹/闭合标记（calls / invoke / parameter 等），
+    # 包括「无 invoke 开标签、只有残留闭合标签」的场景（wc-6）
+    return _DSML_TAG_RE.sub("", converted)
+
+
+def normalize_dsml_tool_markup(response: str) -> str:
+    """公开入口：供 query_loop 在写入消息历史前归一化 DSML 残留（wc-6）。"""
+    return _normalize_dsml_tool_markup(response)
+
+
 def _extract_attr(attrs: str, name: str):
     """从属性串中提取指定属性值（双引号形态）。未找到返回 None。
 
@@ -94,6 +240,17 @@ def _final_clean_xml_tags(content: str) -> str:
         content,
         flags=re.MULTILINE
     )
+
+    # DSML 残留标记（wc-6）：独占一行的 DSML 开/闭标签整行清除，
+    # 避免模型在标准 XML 之后追加的 DSML 闭合标签被当作文件内容写入
+    if "dsml" in cleaned.lower():
+        cleaned = re.sub(
+            r'^[ \t]*<[ \t]*/?[ \t]*' + _DSML_BAR + r'{1,2}[ \t]*DSML[ \t]*'
+            + _DSML_BAR + r'{1,2}[ \t]*[A-Za-z_][\w-]*[ \t]*>[ \t]*$',
+            '',
+            cleaned,
+            flags=re.MULTILINE | re.IGNORECASE
+        )
     return cleaned
 
 
@@ -341,6 +498,11 @@ def has_tool_tag_shape(text: str) -> bool:
     只检测自闭合标签的形态（标签名 + 至少一个属性=），避免正文里提到
     <done> 字样造成误报。
     """
+    # DSML 函数调用标记（wc-5 现场）：归一化层能翻译则正常解析；仍残留则视为
+    # 标签形态，触发格式纠错追问，避免原始标记当正文展示
+    if _DSML_INVOKE_OPEN_RE.search(text):
+        return True
+
     for tag in _SELF_CLOSING_TAGS:
         if re.search(rf'<{tag}\s+[a-zA-Z_][\w-]*\s*=', text):
             return True
@@ -548,6 +710,9 @@ def parse_tools(response: str, reasoning_content: str = ""):
 
     lenient 无修复结果时返回 None，保留 strict 的 remaining（防止文本丢失）。
     """
+    # 预处理：DSML 函数调用标记翻译为项目标准 XML 工具标签（wc-5 现场）
+    response = _normalize_dsml_tool_markup(response)
+
     remaining, tools = _parse_tools_strict(response)
 
     # 兜底1：严格解析无工具，对同一 response 尝试宽松解析（处理畸形标签）

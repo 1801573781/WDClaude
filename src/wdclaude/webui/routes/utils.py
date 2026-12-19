@@ -1,0 +1,140 @@
+"""工具类路由：health、版本、命令清单、技能清单、脱敏配置（规格 6.1）。"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, List
+
+from fastapi import APIRouter, Request
+
+from . import deps
+from .common import error, ok
+
+__all__ = ["router"]
+
+router = APIRouter(prefix="/api", tags=["utils"])
+
+_SENSITIVE_KEYS = {"api_key", "apikey", "secret", "password", "token", "access_key"}
+
+
+@router.get("/health")
+async def health() -> Any:
+    """服务状态、版本、当前全局串行闸门占用情况。"""
+
+    snapshot: Dict[str, Any] = {}
+    if deps.sessions is not None:
+        try:
+            snapshot = deps.sessions.status_snapshot()
+        except Exception:  # noqa: BLE001
+            snapshot = {}
+    return ok(
+        {
+            "status": "ok",
+            "version": deps.version,
+            "started_at": deps.started_at,
+            "uptime_seconds": _uptime(),
+            **snapshot,
+        }
+    )
+
+
+@router.get("/utils/commands")
+async def list_commands() -> Any:
+    """已注册斜杠命令清单。"""
+
+    names: List[str] = []
+    try:
+        from ...command.registry import registry  # type: ignore
+
+        if hasattr(registry, "list_command_names"):
+            names = list(registry.list_command_names())
+    except Exception:  # noqa: BLE001
+        names = []
+    return ok({"commands": names, "total": len(names)})
+
+
+@router.get("/utils/skills")
+async def list_skills() -> Any:
+    """已安装技能清单（L1 元数据）。"""
+
+    skills: List[Dict[str, Any]] = []
+    try:
+        from ...utility.skill_loader import get_skill_loader  # type: ignore
+
+        loader = get_skill_loader()
+        for meta in loader.get_metadata() or []:
+            skills.append({"name": meta.get("name", ""), "metadata": meta})
+    except Exception:  # noqa: BLE001
+        skills = []
+    return ok({"skills": skills, "total": len(skills)})
+
+
+@router.get("/system/stats")
+async def system_stats() -> Any:
+    """代码统计（等价 /cs）。"""
+
+    try:
+        from ...cli.code_statistics import code_statistics  # type: ignore
+
+        data = code_statistics(str(deps.projects.project_root)) if deps.projects else code_statistics()
+    except Exception as exc:  # noqa: BLE001
+        return error("STATS_ERROR", f"代码统计失败：{exc}", status=500)
+    return ok({"stats": data})
+
+
+@router.get("/utils/config")
+async def get_config() -> Any:
+    """配置（脱敏：api_key 全部掩码）。"""
+
+    try:
+        from ...utility.config_loader import global_cfg  # type: ignore
+
+        raw = _cfg_to_dict(global_cfg)
+    except Exception as exc:  # noqa: BLE001
+        return error("CONFIG_ERROR", f"读取配置失败：{exc}", status=500)
+    return ok({"config": _mask(raw)})
+
+
+def _cfg_to_dict(obj: Any, depth: int = 3) -> Any:
+    """把 SimpleNamespace 递归转成 dict（限制深度）。"""
+
+    if depth <= 0:
+        return str(obj)
+    if isinstance(obj, dict):
+        return {k: _cfg_to_dict(v, depth - 1) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_cfg_to_dict(v, depth - 1) for v in obj]
+    if hasattr(obj, "__dict__"):
+        return {
+            k: _cfg_to_dict(v, depth - 1)
+            for k, v in vars(obj).items()
+            if not k.startswith("_")
+        }
+    return obj
+
+
+def _mask(value: Any) -> Any:
+    """密钥掩码：不返回 api_key 明文。"""
+
+    if isinstance(value, dict):
+        masked: Dict[str, Any] = {}
+        for key, item in value.items():
+            if any(s in str(key).lower() for s in _SENSITIVE_KEYS):
+                masked[key] = "***"
+            else:
+                masked[key] = _mask(item)
+        return masked
+    if isinstance(value, list):
+        return [_mask(v) for v in value]
+    return value
+
+
+def _uptime() -> int:
+    started_at = deps.started_at
+    if not started_at:
+        return 0
+    try:
+        parsed = time.mktime(time.strptime(started_at, "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        return 0
+    return max(0, int(time.time() - parsed))

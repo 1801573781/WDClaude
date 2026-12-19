@@ -23,8 +23,10 @@ build/
 .wdclaude/data/
 .wdclaude/logo/
 .wdclaude/media/
+.wdclaude/webui/
 .wdclaude/settings.local.json
 .wdclaude/config/model_key.yaml
+.wdclaude/config/webui_tokens.json
 .wdclaude/skills/openspec-*/
 
 # ===== 需求规格目录（本地私有需求文档，不入 git）=====

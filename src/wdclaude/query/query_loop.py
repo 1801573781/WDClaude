@@ -54,6 +54,8 @@ class QueryLoop:
         self._print_llm_reasoning = None
         self._print_tool_call = None
         self._print_tool_result = None
+        # 可选：done 消息定向回调（Web UI 用；CLI 不传，行为不变）
+        self._on_done = None
 
         # 精确 token 统计（从 API usage 获取，非粗略估算）
         self.prompt_cache_hit = 0    # 输入（命中缓存）
@@ -220,6 +222,7 @@ class QueryLoop:
             print_llm_reasoning: Callable[[str, int], None] = None,
             command_context: dict | None = None,
             on_todo_update: Callable[[dict], None] = None,
+            on_done: Callable[[str], None] | None = None,
     ):
 
         # 赋值
@@ -229,6 +232,8 @@ class QueryLoop:
         self._print_tool_result = print_tool_result
         self._print_llm_reasoning = print_llm_reasoning
         self._on_todo_update = on_todo_update
+        # 可选：done 消息定向回调（Web UI 用；CLI 不传，行为不变）
+        self._on_done = on_done
 
         """
         每一次 query_loop.run 的调用，都是与 LLM 的一次新 Query。
@@ -999,6 +1004,10 @@ class QueryLoop:
         if not ai_response_clean.strip() and reasoning_content:
             ai_response_clean = reasoning_content.strip()
 
+        # DSML 残留归一化（wc-6）：把服务端工具调用标记翻译为标准 XML 并清理残留闭合标记，
+        # 避免原始标记进入 api_messages 后诱导模型后续继续输出 DSML 形态
+        ai_response_clean = tool_executor.normalize_dsml_tool_markup(ai_response_clean)
+
         # 压缩工具标签用于 MD 日志展示（api_messages 使用原始版本）
         md_content = self._compress_assistant_message(ai_response_clean)
 
@@ -1203,6 +1212,9 @@ class QueryLoop:
         # 如果实际响应为空但推理内容存在，使用推理内容作为有效响应
         if not ai_response_clean.strip() and reasoning_content:
             ai_response_clean = reasoning_content.strip()
+
+        # DSML 残留归一化（wc-6）：与主路径一致，确保写入 api_messages 的内容不带 DSML 残留
+        ai_response_clean = tool_executor.normalize_dsml_tool_markup(ai_response_clean)
 
         remaining_text, tools = tool_executor.parse_tools(ai_response_clean)
 
@@ -1611,6 +1623,12 @@ class QueryLoop:
                 return ChatOrNot.Continue, tool_exec_info
 
             self._print_info(msg)
+            # 可选：定向通知 done 消息（Web UI 用；CLI 不传，行为不变）
+            if self._on_done:
+                try:
+                    self._on_done(msg)
+                except Exception as e:
+                    logger.warning(f"on_done 回调执行失败: {e}")
             self.session.log_dict_info({"role": "assistant", "content": msg})
 
             self._todo_manager.reset()  # 任务完成，清空 todo 列表
