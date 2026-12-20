@@ -72,6 +72,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     // 避免 attach 回放与历史重建互相覆盖（重复或丢失历史回答）。
     const history: ChatMessage[] = []
     let rebuiltTurns: Turn[] = []
+    let rebuiltArtifacts: any[] = []
     let lastSeq = 0
     try {
       const data = await Rest.events(id, 0)
@@ -81,6 +82,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const rebuilt = rebuildTranscript(events)
         history.push(...rebuilt.messages)
         rebuiltTurns = rebuilt.turns
+        rebuiltArtifacts = events
+          .filter((ev: any) => ev?.type === 'artifact' && ev?.payload)
+          .map((ev: any) => ev.payload)
       }
     } catch (error: any) {
       // 401 表示登录态已失效：直接回到登录页，不再建立 WebSocket
@@ -102,12 +106,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             ts: message.ts,
           })
         }
+        if (rebuiltArtifacts.length === 0 && Array.isArray(conversation.artifacts)) {
+          rebuiltArtifacts = conversation.artifacts
+        }
       } catch {
         /* 会话记录读取失败不阻塞连接 */
       }
     }
     if (get().currentId !== id) return
-    set({ messages: history, turns: rebuiltTurns })
+    set({ messages: history, turns: rebuiltTurns, artifacts: rebuiltArtifacts })
 
     const socket = new ConversationSocket(id)
     socket.onState((connection) => set({ connection }))

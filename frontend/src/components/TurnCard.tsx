@@ -6,6 +6,8 @@ import ToolCard from './ToolCard'
 import type { Turn, TurnItem } from '../lib/types'
 
 const NOISE_INFO_RE = /^(Thinking-\d+,\s*(开始|结束)时间[:：]|执行\s*\d+\s*个工具)/
+// 「重要结果」类提示（工具落盘、保存成功等）：从系统提示里提出来，醒目展示在正文区
+const KEY_INFO_RE = /(已完成|生成成功|输出至|已保存|已写入|已导出|已修改|文件已创建)/
 
 function isReasoning(item: TurnItem): item is Extract<TurnItem, { kind: 'reasoning' }> {
   return item.kind === 'reasoning'
@@ -25,17 +27,33 @@ function isTool(item: TurnItem): item is Extract<TurnItem, { kind: 'tool' }> {
 
 export default function TurnCard({ turn }: { turn: Turn }) {
   const [showReasoning, setShowReasoning] = useState(false)
-  const [showInfo, setShowInfo] = useState(false)
+  const [showInfo, setShowInfo] = useState(true)
   const [copied, setCopied] = useState(false)
 
-  const reasoning = turn.items.filter(isReasoning)
+  const doneMessage = (turn.doneMessage || '').trim()
+  // 只有 LLM 真正输出的 done 才展示横幅；引擎兜底的 synthetic「任务完成」不展示，
+  // 避免误报成功（结果内容已在正文中）
   const texts = turn.items.filter(isText)
+  const bodyText = texts.map((item) => item.text).join('\n\n')
+  const showDoneBanner =
+    Boolean(doneMessage) &&
+    !turn.doneSynthetic &&
+    doneMessage !== '任务完成' &&
+    !bodyText.includes(doneMessage)
+  const reasoning = turn.items.filter(isReasoning)
   const tools = turn.items.filter(isTool)
-  const infos = turn.items.filter(isInfo).filter((item) => !NOISE_INFO_RE.test(item.text))
+  const allInfos = turn.items
+    .filter(isInfo)
+    .filter((item) => !NOISE_INFO_RE.test(item.text))
+    // 完成结果已经通过横幅（或直接在正文中）呈现，不再在系统提示里重复
+    .filter((item) => !doneMessage || turn.doneSynthetic || item.text.trim() !== doneMessage)
+
+  // 关键结果（工具输出的成功信息）提到正文区直接展示，其余放进可折叠的「系统提示」
+  const keyInfos = allInfos.filter((item) => item.level !== 'error' && KEY_INFO_RE.test(item.text))
+  const infos = allInfos.filter((item) => !keyInfos.includes(item))
 
   const finished = Boolean(turn.endedAt)
   const seconds = turn.durationMs ? (turn.durationMs / 1000).toFixed(1) : ''
-  const bodyText = texts.map((item) => item.text).join('\n\n')
   const hasBody = texts.length > 0 || tools.length > 0
 
   const copyAnswer = async () => {
@@ -51,7 +69,7 @@ export default function TurnCard({ turn }: { turn: Turn }) {
 
   return (
     <div className="turn-card">
-      <div className="turn-avatar">W</div>
+      <img className="turn-avatar" src="/logo.png" alt="WDClaude" />
       <div className="turn-body">
         {reasoning.length > 0 && (
           <div className="reasoning-wrap">
@@ -69,11 +87,28 @@ export default function TurnCard({ turn }: { turn: Turn }) {
           </div>
         )}
 
+        {showDoneBanner && (
+          <div className="done-banner">
+            <span className="done-banner-icon">✓</span>
+            <span className="done-banner-text">{doneMessage}</span>
+          </div>
+        )}
+
         {texts.map((item, idx) => (
           <div className="markdown-body" key={`text_${idx}`}>
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
           </div>
         ))}
+
+        {keyInfos.length > 0 && (
+          <div className="result-lines">
+            {keyInfos.map((item, idx) => (
+              <div className="result-line" key={`key_${idx}`}>
+                {item.text}
+              </div>
+            ))}
+          </div>
+        )}
 
         {tools.length > 0 && (
           <div className="tool-stack">

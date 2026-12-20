@@ -10,6 +10,9 @@ Excel 读取复用既有 ``utility/excel_view.py``（若不可用则降级为「
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -41,6 +44,15 @@ class ArtifactService:
                 "path": str(target).replace("\\", "/"),
                 "name": target.name,
                 "kind": "image",
+                "size": self._size(target),
+                "content": "",
+                "truncated": False,
+            }
+        if suffix in {".mp4", ".mov", ".webm", ".avi", ".mkv"}:
+            return {
+                "path": str(target).replace("\\", "/"),
+                "name": target.name,
+                "kind": "video",
                 "size": self._size(target),
                 "content": "",
                 "truncated": False,
@@ -83,6 +95,34 @@ class ArtifactService:
             "name": target.name,
             "size": self._size(target),
             "media_type": _media_type(target.suffix.lower()),
+        }
+
+    # ---------- 系统打开 ----------
+
+    def open_external(self, path: str, reveal: bool = False) -> Dict[str, Any]:
+        """用系统默认程序打开文件，或在资源管理器中定位文件（服务端本机）。"""
+
+        target = self.projects.resolve(path)
+        if not target.exists():
+            raise FileNotFoundError_(f"产物不存在：{target}")
+        if target.is_dir():
+            raise FileNotFoundError_(f"目标是目录，不能作为文件打开：{target}")
+
+        if sys.platform.startswith("win"):
+            if reveal:
+                _popen_detached(["explorer", "/select,", str(target)])
+            else:
+                os.startfile(str(target))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            args = ["open", "-R", str(target)] if reveal else ["open", str(target)]
+            _popen_detached(args)
+        else:
+            args = ["xdg-open", str(target.parent if reveal else target)]
+            _popen_detached(args)
+        return {
+            "ok": True,
+            "path": str(target).replace("\\", "/"),
+            "action": "reveal" if reveal else "open",
         }
 
     # ---------- 列表 ----------
@@ -135,4 +175,27 @@ def _media_type(suffix: str) -> str:
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
         ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
     }.get(suffix, "application/octet-stream")
+
+
+def _popen_detached(args: List[str]) -> None:
+    """以独立进程启动外部程序（不阻塞、不弹控制台窗口）。"""
+
+    flags = 0
+    if sys.platform.startswith("win"):
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            creationflags=flags,
+            close_fds=True,
+        )
+    except OSError:
+        pass

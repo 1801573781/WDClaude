@@ -128,6 +128,7 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
     case 'done': {
       const turn = ensureTurn(turns)
       turn.doneMessage = String(payload.message ?? '')
+      turn.doneSynthetic = Boolean(payload.synthetic)
       return turns
     }
 

@@ -1,13 +1,15 @@
-import { MessageSquare, Plus, Trash2 } from 'lucide-react'
+import { MessageSquare, PanelLeftClose, Plus, Trash2 } from 'lucide-react'
 import type { ConnectionState } from '../api/ws'
 
 interface Props {
   conversations: any[]
   currentId: string | null
   connection: ConnectionState
+  width: number
   onSelect: (id: string) => void
   onCreate: () => void
   onDelete: (id: string) => void
+  onCollapse: () => void
 }
 
 const CONNECTION_LABEL: Record<ConnectionState, string> = {
@@ -17,16 +19,28 @@ const CONNECTION_LABEL: Record<ConnectionState, string> = {
   closed: '未连接',
 }
 
-export default function SessionList({ conversations, currentId, connection, onSelect, onCreate, onDelete }: Props) {
+export default function SessionList({
+  conversations,
+  currentId,
+  connection,
+  width,
+  onSelect,
+  onCreate,
+  onDelete,
+  onCollapse,
+}: Props) {
   const dotClass = connection === 'open' ? 'ok' : connection === 'polling' ? 'warn' : ''
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" style={{ width }} data-pane="sidebar">
       <div className="sidebar-brand">
         <img className="brand-dot" src="/logo.png" alt="WDClaude" />
-        <span>
+        <span className="brand-title">
           WDClaude <span className="brand-sub">Web</span>
         </span>
+        <button className="ghost sidebar-toggle" title="收起侧边栏" onClick={onCollapse}>
+          <PanelLeftClose size={15} />
+        </button>
       </div>
 
       <button className="new-chat" onClick={onCreate}>

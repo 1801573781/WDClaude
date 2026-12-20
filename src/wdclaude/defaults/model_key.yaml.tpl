@@ -85,6 +85,13 @@ GLM-main-mlm:
     thinking:
       type: "enabled"
 
+# ===== 生图 / 生视频模型参数 =====
+# 仅 image_generate / video_generate 工具使用，不影响主模型选择
+media_gen:
+  provider: "MiniMax"                    # 引用上方服务商节（api_key / base_url）
+  image_model: "MiniMax-H3-Image-Highspeed"
+  video_model: "MiniMax-H3-Highspeed"
+
 # ===== 互联网搜索工具后端 =====
 # DeepSeek 提供了 web_search 接口：provider 直接引用上方服务商节（复用其 api_key），
 # search_api / fetch_api 分别为搜索与网页抓取接口

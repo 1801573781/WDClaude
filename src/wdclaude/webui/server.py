@@ -30,6 +30,7 @@ from .routes import conversations as conversations_route
 from .routes import memory as memory_route
 from .routes import project as project_route
 from .routes import tests as tests_route
+from .routes import uploads as uploads_route
 from .routes import utils as utils_route
 from .service.artifact_service import ArtifactService
 from .service.command_service import CommandService
@@ -92,6 +93,7 @@ def create_app(
     app.include_router(memory_route.router)
     app.include_router(bugs_route.router)
     app.include_router(tests_route.router)
+    app.include_router(uploads_route.router)
     app.include_router(utils_route.router)
     app.include_router(ws_events.router)
 

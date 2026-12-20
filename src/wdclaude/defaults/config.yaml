@@ -103,6 +103,12 @@ media:
     #   handler_class: "src.wdclaude.vision.handlers.audio_handler.AudioHandler"
     #   extensions: [".mp3", ".wav", ".flac", ".m4a"]
 
+# 生图 / 生视频工具参数（模型与密钥见 model_key.yaml 的 media_gen 段）
+media_gen:
+  timeout: 600                   # 单次 HTTP 请求超时（秒）
+  video_poll_interval: 5         # 视频任务轮询间隔（秒）
+  video_poll_max_attempts: 120   # 视频任务最大轮询次数（约 10 分钟）
+
 # 多模态注入模式（spec/multimodal_spec.md 第 5 章）
 multimodal:
   mode: cascade                    # cascade(默认,A+B级联) | native(单一多模态,仅显式 opt-in)

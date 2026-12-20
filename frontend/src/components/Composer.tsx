@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, FileText, Loader2, Paperclip, Square, X } from 'lucide-react'
+import { Rest } from '../api/client'
 
 interface Props {
   value: string
@@ -12,7 +13,16 @@ interface Props {
   hero?: boolean
 }
 
+interface Attachment {
+  id: string
+  name: string
+  path: string
+  size: number
+  kind: 'image' | 'other'
+}
+
 const DEFAULT_PLACEHOLDER = '给 WDClaude 发送消息，Enter 发送，Shift+Enter 换行，输入 / 调用命令'
+const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
 
 export default function Composer({
   value,
@@ -25,6 +35,63 @@ export default function Composer({
   hero = false,
 }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const [uploading, setUploading] = useState('')
+  const dragDepth = useRef(0)
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [preview, setPreview] = useState<Attachment | null>(null)
+
+  /** 上传拖入/粘贴的文件，成功后以附件卡片展示（不再把原始路径塞进输入框）。 */
+  const uploadFiles = async (files: FileList | File[] | null) => {
+    if (!files) return
+    const list = Array.from(files).filter((f) => f && f.name)
+    if (list.length === 0) return
+    setUploading(list.length === 1 ? list[0].name : `${list.length} 个文件`)
+    const added: Attachment[] = []
+    const failures: string[] = []
+    for (const file of list) {
+      try {
+        const result = await Rest.uploadFile(file)
+        added.push({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          name: result.name || file.name,
+          path: result.path,
+          size: result.size,
+          kind: IMAGE_NAME_RE.test(result.name || file.name) ? 'image' : 'other',
+        })
+      } catch (error: any) {
+        failures.push(`${file.name}：${error?.message || '上传失败'}`)
+      }
+    }
+    setUploading('')
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added])
+      window.setTimeout(() => ref.current?.focus(), 0)
+    }
+    if (failures.length > 0) {
+      window.alert(`上传失败：\n${failures.join('\n')}`)
+    }
+  }
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id))
+  }
+
+  /** 把附件路径拼到消息文本末尾（保持与原有「路径写入消息」的后端契约一致）。 */
+  const composeOutgoing = (text: string): string => {
+    const trimmed = text.trim()
+    if (attachments.length === 0) return trimmed
+    const paths = attachments.map((item) => item.path).join(' ')
+    return trimmed ? `${trimmed}\n${paths}` : paths
+  }
+
+  const formatSize = (size: number): string => {
+    if (!size) return ''
+    if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
+    if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
+    return `${size} B`
+  }
 
   const hint = useMemo(() => {
     const trimmed = value.trimStart()
@@ -41,11 +108,30 @@ export default function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`
   }, [value])
 
+  // 拖到页面其他区域时，阻止浏览器直接打开文件（否则页面会被替换）
+  useEffect(() => {
+    const hasFiles = (event: DragEvent) => Boolean(event.dataTransfer?.types?.includes('Files'))
+    const onWindowDragOver = (event: DragEvent) => {
+      if (hasFiles(event)) event.preventDefault()
+    }
+    const onWindowDrop = (event: DragEvent) => {
+      if (hasFiles(event)) event.preventDefault()
+    }
+    window.addEventListener('dragover', onWindowDragOver)
+    window.addEventListener('drop', onWindowDrop)
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver)
+      window.removeEventListener('drop', onWindowDrop)
+    }
+  }, [])
+
   const submit = () => {
-    const text = value.trim()
+    const text = composeOutgoing(value)
     if (!text || running) return
     onSend(text)
     onChange('')
+    setAttachments([])
+    setPreview(null)
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -55,8 +141,49 @@ export default function Composer({
     }
   }
 
+  const handleDragEnter = (event: React.DragEvent) => {
+    if (!event.dataTransfer?.types?.includes('Files')) return
+    event.preventDefault()
+    dragDepth.current += 1
+    setDragging(true)
+  }
+
+  const handleDragOver = (event: React.DragEvent) => {
+    if (!event.dataTransfer?.types?.includes('Files')) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  }
+
+  const handleDragLeave = (event: React.DragEvent) => {
+    if (!event.dataTransfer?.types?.includes('Files')) return
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDragging(false)
+  }
+
+  const handleDrop = (event: React.DragEvent) => {
+    if (!event.dataTransfer?.files?.length) return
+    event.preventDefault()
+    dragDepth.current = 0
+    setDragging(false)
+    void uploadFiles(event.dataTransfer.files)
+  }
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = event.clipboardData?.files
+    if (files && files.length > 0) {
+      event.preventDefault()
+      void uploadFiles(files)
+    }
+  }
+
   return (
-    <div className={`composer${hero ? ' hero' : ''}`}>
+    <div
+      className={`composer${hero ? ' hero' : ''}${dragging ? ' dragging' : ''}`}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div className="composer-inner">
         {hint.length > 0 && (
           <div className="command-pop">
@@ -76,15 +203,81 @@ export default function Composer({
         )}
 
         <div className="composer-box">
-          <textarea
-            ref={ref}
-            value={value}
-            placeholder={placeholder}
-            onChange={(event) => onChange(event.target.value)}
-            onKeyDown={handleKeyDown}
-            rows={1}
-          />
-          <div className="composer-tools">
+          {attachments.length > 0 && (
+            <div className="attach-row">
+              {attachments.map((item) => (
+                <div
+                  className={`attach-card${item.kind === 'image' ? ' image' : ''}`}
+                  key={item.id}
+                  title={item.path}
+                  onClick={() => item.kind === 'image' && setPreview(item)}
+                >
+                  {item.kind === 'image' ? (
+                    <img
+                      className="attach-thumb"
+                      src={Rest.artifactDownloadUrl(item.path)}
+                      alt={item.name}
+                    />
+                  ) : (
+                    <span className="attach-icon">
+                      <FileText size={18} />
+                    </span>
+                  )}
+                  <span className="attach-meta">
+                    <span className="attach-name">{item.name}</span>
+                    <span className="attach-size">{formatSize(item.size)}</span>
+                  </span>
+                  <button
+                    className="attach-remove"
+                    title="移除"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      removeAttachment(item.id)
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {preview && (
+            <div className="attach-preview" onClick={() => setPreview(null)}>
+              <img src={Rest.artifactDownloadUrl(preview.path)} alt={preview.name} />
+              <div className="attach-preview-name">{preview.name}</div>
+            </div>
+          )}
+
+          <div className="composer-row">
+            <textarea
+              ref={ref}
+              value={value}
+              placeholder={placeholder}
+              onChange={(event) => onChange(event.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              rows={1}
+            />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="composer-file-input"
+              onChange={(event) => {
+                void uploadFiles(event.target.files)
+                event.target.value = ''
+              }}
+            />
+            <div className="composer-tools">
+            <button
+              className="icon-btn attach-btn"
+              title="添加文件（也可以把文件直接拖进来）"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploading ? <Loader2 size={16} className="spin" /> : <Paperclip size={16} />}
+            </button>
+            {uploading && <span className="composer-uploading">上传中：{uploading}</span>}
             {hero && <span className="composer-tip">Enter 发送 / Shift+Enter 换行</span>}
             {running ? (
               <button className="icon-btn stop-btn" title="停止生成" onClick={onInterrupt}>
@@ -94,12 +287,13 @@ export default function Composer({
               <button
                 className="icon-btn send-btn"
                 title="发送"
-                disabled={!value.trim()}
+                disabled={!value.trim() && attachments.length === 0}
                 onClick={submit}
               >
                 <ArrowUp size={17} />
               </button>
             )}
+            </div>
           </div>
         </div>
         <div className="composer-hint">内容由 AI 生成，请仔细甄别</div>

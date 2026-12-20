@@ -6,7 +6,7 @@ from wdclaude.query import chat_llm
 from wdclaude.utility import llm_api_msg
 from wdclaude.llm_tool import tool_executor
 from wdclaude.utility.config_loader import global_cfg
-from wdclaude.utility.normal_utility import strip_thinking
+from wdclaude.utility.normal_utility import strip_thinking, strip_protocol_meta
 from wdclaude.query.session_log import SessionLog
 from wdclaude.query.todo_manager import TodoManager
 from wdclaude.memory_ex.factory import create_memory
@@ -1014,7 +1014,10 @@ class QueryLoop:
         # 记录LLM回应（日志保留完整内容，md_content 为压缩后的展示版本）
         self.session.log_llm_rsp(ai_response, md_content=md_content)
 
-        # 直接附上原始的LLM的response（去除thinking部分），不压缩
+        # 直接附上原始的LLM的response（去除thinking部分），不压缩。
+        # 同时清理协议自述行：若把「这次回复不能加 <done> 标签」写进历史，
+        # 模型会看到自己上次这么说，下一轮继续模仿，形成自我强化。
+        ai_response_clean = strip_protocol_meta(ai_response_clean)
         self.api_messages.append_llm_response(ai_response_clean)
 
         # 是否给用户显示LLM的think过程
@@ -1025,6 +1028,9 @@ class QueryLoop:
 
         # 仅从 ai_response 解析工具（不 fallback 到 reasoning_content）
         remaining_text, tools = tool_executor.parse_tools(ai_response_show)
+        # 去掉 LLM 自述内部协议的行（如「这次回复不能加 <done> 标签。」），
+        # 这类内容是系统机制的内化复述，只属于内部实现细节，不该展示给用户
+        remaining_text = strip_protocol_meta(remaining_text)
 
         # 打印部分 LLM response（有些内容不打印，显示一分神秘感）
         self._print_info(f"Thinking-{turn}, 开始时间：{thinking_begin}")
@@ -1236,6 +1242,8 @@ class QueryLoop:
 
         # 打印追问回复中的正文（此前正文被丢弃，导致用户看不到 LLM 的说明文字，
         # 出现"done 消息声称已提供内容但用户从未看到"的现象）
+        # 同样过滤掉自述内部协议的行（如「这次回复不能加 <done> 标签」）
+        remaining_text = strip_protocol_meta(remaining_text)
         if remaining_text:
             self._print_llm_rsp(remaining_text)
 

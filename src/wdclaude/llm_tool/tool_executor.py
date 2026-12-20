@@ -12,14 +12,14 @@ logger = logging.getLogger(__name__)
 # ======================== XML 标签集中管理 ========================
 # 所有 XML 工具标签（用于标签泄露清理和识别）。
 # 新增工具时必须同步更新这三个常量，其他地方全部引用它们。
-_ALL_XML_TAGS = {"create", "str_replace", "bash", "done", "todowrite", "file_view", "excel_view", "use_skill", "old", "new", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image"}
+_ALL_XML_TAGS = {"create", "str_replace", "bash", "done", "todowrite", "file_view", "excel_view", "use_skill", "old", "new", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image", "image_generate", "video_generate"}
 
 # 容器标签（需要闭合标签的，如 <create>...</create>）
 # 修复：todowrite 此前遗漏，导致其开标签正则虽已定义但 strict 循环永远遍历不到，标签永不解析
 _CONTAINER_TAGS = {"create", "str_replace", "bash", "done", "todowrite"}
 
 # 自闭合标签（如 <file_view path="..."/>）
-_SELF_CLOSING_TAGS = {"file_view", "excel_view", "use_skill", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image"}
+_SELF_CLOSING_TAGS = {"file_view", "excel_view", "use_skill", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image", "image_generate", "video_generate"}
 
 # 属性序列片段（strict，双引号值）：任意属性名 + 双引号值（值内可含 > / 等特殊字符），重复 1+ 次。
 # 用于属性顺序无关的标签匹配：LLM 交换属性顺序（如 max_results 写在 query 之前）时不再失配。
@@ -618,6 +618,34 @@ def _parse_tools_lenient(response: str):
                     if v:
                         params[k] = v
                 tools.append({"llm_tool": "view_image", "params": params})
+            elif tag == "image_generate":
+                prompt = _pick("prompt")
+                if not prompt:
+                    continue
+                params = {"prompt": prompt}
+                for k in ("aspect_ratio", "area", "size", "output_format", "output_path"):
+                    v = _pick(k)
+                    if v:
+                        params[k] = v
+                n_val = _pick("n")
+                if n_val and str(n_val).isdigit():
+                    params["n"] = int(n_val)
+                tools.append({"llm_tool": "image_generate", "params": params})
+            elif tag == "video_generate":
+                params = {}
+                for k in ("prompt", "image", "resolution", "ratio", "output_path"):
+                    v = _pick(k)
+                    if v:
+                        params[k] = v
+                if not params.get("prompt") and not params.get("image"):
+                    continue
+                dur = _pick("duration")
+                if dur and str(dur).isdigit():
+                    params["duration"] = int(dur)
+                ga = _pick("generate_audio")
+                if ga:
+                    params["generate_audio"] = str(ga).lower() in ("true", "1", "yes")
+                tools.append({"llm_tool": "video_generate", "params": params})
 
             consumed.append(m.span())
 
@@ -908,6 +936,8 @@ def _parse_tools_strict(response: str):
         "web_search": re.compile(r'<web_search\s+(' + _ATTR_SEQ + r')/?>'),
         "web_fetch": re.compile(r'<web_fetch\s+(' + _ATTR_SEQ + r')/?>'),
         "view_image": re.compile(r'<view_image\s+(' + _ATTR_SEQ + r')/?>'),
+        "image_generate": re.compile(r'<image_generate\s+(' + _ATTR_SEQ + r')/?>'),
+        "video_generate": re.compile(r'<video_generate\s+(' + _ATTR_SEQ + r')/?>'),
     }
     for tool_name, pattern in non_container_patterns.items():
         for m in pattern.finditer(response):
@@ -1141,6 +1171,34 @@ def _build_result(response: str, all_matches: list, _is_inside_container):
                     params[k] = v
             tools.append({"llm_tool": "view_image", "params": params})
 
+        elif tool_name == "image_generate":
+            attrs = m.group(1)
+            params = {"prompt": _extract_attr(attrs, "prompt") or ""}
+            for k in ("aspect_ratio", "area", "size", "output_format", "output_path"):
+                v = _extract_attr(attrs, k)
+                if v:
+                    params[k] = v
+            n_val = _extract_attr(attrs, "n")
+            if n_val and n_val.isdigit():
+                params["n"] = int(n_val)
+            tools.append({"llm_tool": "image_generate", "params": params})
+
+        elif tool_name == "video_generate":
+            attrs = m.group(1)
+            params = {}
+            for k in ("prompt", "image", "resolution", "ratio", "output_path"):
+                v = _extract_attr(attrs, k)
+                if v:
+                    params[k] = v
+            for k in ("duration", "generate_audio"):
+                v = _extract_attr(attrs, k)
+                if v:
+                    try:
+                        params[k] = int(v) if k == "duration" else v.lower() in ("true", "1", "yes")
+                    except (TypeError, ValueError):
+                        pass
+            tools.append({"llm_tool": "video_generate", "params": params})
+
         last_end = end
 
     if last_end < len(response):
@@ -1261,6 +1319,35 @@ def _parse_tools_loose(text: str):
             if v:
                 params[k] = v
         tools.append({"llm_tool": "view_image", "params": params})
+
+    # 5.8 image_generate（生图工具，单/双引号，属性顺序无关）
+    for m in _iter_outside_code(r"<image_generate\s+(" + _ATTR_SEQ_LOOSE + r")/?>", text):
+        attrs = m.group(1)
+        params = {"prompt": _extract_attr_loose(attrs, "prompt") or ""}
+        for k in ("aspect_ratio", "area", "size", "output_format", "output_path"):
+            v = _extract_attr_loose(attrs, k)
+            if v:
+                params[k] = v
+        n_val = _extract_attr_loose(attrs, "n")
+        if n_val and str(n_val).isdigit():
+            params["n"] = int(n_val)
+        tools.append({"llm_tool": "image_generate", "params": params})
+
+    # 5.9 video_generate（生视频工具，单/双引号，属性顺序无关）
+    for m in _iter_outside_code(r"<video_generate\s+(" + _ATTR_SEQ_LOOSE + r")/?>", text):
+        attrs = m.group(1)
+        params = {}
+        for k in ("prompt", "image", "resolution", "ratio", "output_path"):
+            v = _extract_attr_loose(attrs, k)
+            if v:
+                params[k] = v
+        dur = _extract_attr_loose(attrs, "duration")
+        if dur and str(dur).isdigit():
+            params["duration"] = int(dur)
+        ga = _extract_attr_loose(attrs, "generate_audio")
+        if ga:
+            params["generate_audio"] = str(ga).lower() in ("true", "1", "yes")
+        tools.append({"llm_tool": "video_generate", "params": params})
 
     # 6. str_replace 容器（单/双引号，属性顺序无关）
     for m in _iter_outside_code(
@@ -1764,6 +1851,14 @@ def execute_code_tool(tool):
         else:
             choices = None
         result = ask_user_question(question=question, choices=choices)
+
+    elif name == "image_generate":
+        from wdclaude.tools import media_gen as _mg
+        result = _mg.generate_image(p)
+
+    elif name == "video_generate":
+        from wdclaude.tools import media_gen as _mg
+        result = _mg.generate_video(p)
 
     elif name in ("web_search", "web_fetch"):
         # 双通道输出：llm_text 注入 LLM 上下文（走下方通用包装），

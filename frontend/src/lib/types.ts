@@ -14,6 +14,7 @@ export interface Turn {
   durationMs?: number
   items: TurnItem[]
   doneMessage?: string
+  doneSynthetic?: boolean
   todos: any[]
   errors: string[]
 }

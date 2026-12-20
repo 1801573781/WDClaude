@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
 
@@ -47,6 +49,50 @@ async def download_artifact(request: Request, path: str = "") -> Any:
     except FileNotFoundError_ as exc:
         return error("NOT_FOUND", str(exc), status=404)
     return FileResponse(path=info["path"], filename=info["name"], media_type=info["media_type"])
+
+
+@router.post("/open")
+async def open_artifact(request: Request) -> Any:
+    """用系统默认程序打开产物（服务端本机）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    body = await _json_body(request)
+    path = str(body.get("path") or "")
+    try:
+        data = await run_sync(deps.artifacts.open_external, path, False)
+    except PathNotAllowedError as exc:
+        return error("FORBIDDEN", str(exc), status=403)
+    except FileNotFoundError_ as exc:
+        return error("NOT_FOUND", str(exc), status=404)
+    return ok(data)
+
+
+@router.post("/reveal")
+async def reveal_artifact(request: Request) -> Any:
+    """在资源管理器中定位产物所在文件夹。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    body = await _json_body(request)
+    path = str(body.get("path") or "")
+    try:
+        data = await run_sync(deps.artifacts.open_external, path, True)
+    except PathNotAllowedError as exc:
+        return error("FORBIDDEN", str(exc), status=403)
+    except FileNotFoundError_ as exc:
+        return error("NOT_FOUND", str(exc), status=404)
+    return ok(data)
+
+
+async def _json_body(request: Request) -> Any:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    return body if isinstance(body, dict) else {}
 
 
 @router.get("/reports")

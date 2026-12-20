@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -18,7 +19,10 @@ from ..storage.conversation_store import ConversationStore
 from ..storage.event_log import EventLog
 from .agent_runtime import AgentRuntime
 from .event_bus import EventBus
+from .history_restore import rebuild_history_messages
 from .interrupt_service import ExecutionGate, InterruptService, get_execution_gate
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["SessionManager", "SessionEntry"]
 
@@ -39,8 +43,6 @@ class SessionEntry:
 
 class SessionManager:
     """会话注册表与生命周期管理。"""
-
-    IDLE_TIMEOUT = 30 * 60  # 30 分钟
 
     def __init__(
         self,
@@ -119,9 +121,56 @@ class SessionManager:
                 interrupt_service=self.interrupts,
                 gate=self.gate,
             )
+            # 续接历史会话：内存实例不存在（服务重启或首次加载）时，用事件日志
+            # 把旧对话重建进 QueryLoop 的 api_messages，避免「界面有历史、模型没历史」
+            self._restore_history(conversation_id, runtime)
             entry = SessionEntry(conversation_id, runtime, bus)
             self._sessions[conversation_id] = entry
             return entry
+
+    def _restore_history(self, conversation_id: str, runtime: AgentRuntime) -> int:
+        """把事件日志重建的历史消息注入 runtime 的 QueryLoop 上下文。
+
+        返回注入的消息条数；失败时静默降级（不影响会话可用）。
+        已注入过（``runtime.history_restored`` 为 True）或已有上下文时不重复注入。
+        """
+
+        try:
+            if getattr(runtime, "history_restored", False):
+                return 0
+            loop = runtime.query_loop
+            if loop is None:
+                return 0
+            api_messages = getattr(loop, "api_messages", None)
+            if api_messages is None:
+                return 0
+            initial_count = int(getattr(api_messages, "_initial_msg_count", 0) or 0)
+            current = api_messages.get_msg()
+            # 当前 query_loop 若是刚创建的，api_messages 只剩系统/项目上下文
+            if len(current) > initial_count:
+                runtime.history_restored = True
+                return 0
+            events = self.event_log.read(conversation_id, after_seq=0)
+            messages = rebuild_history_messages(events)
+            if not messages:
+                runtime.history_restored = True
+                return 0
+            for message in messages:
+                if message.get("role") == "assistant":
+                    api_messages.append_llm_response(message.get("content", ""))
+                else:
+                    api_messages.append_micro_info("user", message.get("content", ""))
+            runtime.history_restored = True
+            logger.info(
+                "已为会话 %s 重建历史上下文：%d 条消息（%d 个事件）",
+                conversation_id,
+                len(messages),
+                len(events),
+            )
+            return len(messages)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("重建历史上下文失败（会话 %s）：%s", conversation_id, exc)
+            return 0
 
     def delete(self, conversation_id: str) -> bool:
         """删除会话：回收运行时、清理事件日志、删除对话记录。"""
@@ -143,24 +192,13 @@ class SessionManager:
     # ---------- 空闲回收 ----------
 
     def reap_idle(self, now: Optional[float] = None) -> List[str]:
-        """回收超过空闲阈值的会话内存实例（保留磁盘记录）。"""
+        """保留接口但不再回收任何会话内存实例。
 
-        now = now or time.time()
-        reaped: List[str] = []
-        with self._lock:
-            for cid, entry in list(self._sessions.items()):
-                if entry.runtime.status == "running":
-                    continue
-                if now - entry.last_active < self.IDLE_TIMEOUT:
-                    continue
-                self._sessions.pop(cid, None)
-                reaped.append(cid)
-        for cid in reaped:
-            try:
-                self.interrupts.forget(cid)
-            except Exception:  # noqa: BLE001
-                pass
-        return reaped
+        与 CLI 一致：进程存活期间保持 QueryLoop 与 api_messages 上下文，
+        不因空闲超时而丢弃（空实现，始终返回空列表）。
+        """
+
+        return []
 
     # ---------- 事件历史（断线补齐 / 刷新恢复） ----------
 

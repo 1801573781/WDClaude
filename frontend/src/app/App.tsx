@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, PanelRight } from 'lucide-react'
+import { Check, Copy, PanelLeftOpen, PanelRight } from 'lucide-react'
 import { Rest } from '../api/client'
 import Composer from '../components/Composer'
 import SessionList from '../components/SessionList'
@@ -18,6 +18,33 @@ const CATEGORIES = [
   { key: 'research', label: '深度研究', placeholder: '例如：调研某技术的发展现状并给出结论' },
 ]
 
+const SIDEBAR_MIN = 180
+const SIDEBAR_MAX = 420
+const WORKBENCH_MIN = 260
+const WORKBENCH_MAX = 640
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function readStoredNumber(key: string, fallback: number): number {
+  try {
+    const raw = window.localStorage.getItem(key)
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function storeNumber(key: string, value: number): void {
+  try {
+    window.localStorage.setItem(key, String(Math.round(value)))
+  } catch {
+    /* 无痕模式等场景下 localStorage 不可用，忽略 */
+  }
+}
+
 export default function App() {
   const [ready, setReady] = useState(false)
   const [authed, setAuthed] = useState(true)
@@ -27,6 +54,146 @@ export default function App() {
   const [category, setCategory] = useState(CATEGORIES[0].key)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showWorkbench, setShowWorkbench] = useState(() => window.innerWidth > 1100)
+  const [showSidebar, setShowSidebar] = useState(() => window.innerWidth > 860)
+  const [sidebarWidth, setSidebarWidth] = useState(() => readStoredNumber('wd.sidebarWidth', 260))
+  const [workbenchWidth, setWorkbenchWidth] = useState(() =>
+    readStoredNumber('wd.workbenchWidth', 336),
+  )
+  // 拖拽调整列宽：side 指定调整哪一栏，startWidth 为按下时该栏宽度
+  const dragState = useRef<{ startX: number; startWidth: number; side: 'left' | 'right' } | null>(null)
+  // 只高亮被拖拽的那一个手柄（不再给 body 加全局类，避免两个手柄同时变蓝）
+  const [resizing, setResizing] = useState<'left' | 'right' | null>(null)
+
+  // 鼠标按下拖拽手柄：记录起始位置与当前宽度，移动时按位移实时调整（左栏向右变宽，右栏向左变宽）
+  const beginResize = (side: 'left' | 'right') => (event: React.MouseEvent) => {
+    event.preventDefault()
+    const startWidth = side === 'left' ? sidebarWidth : workbenchWidth
+    dragState.current = { startX: event.clientX, startWidth, side }
+    setResizing(side)
+  }
+
+  useEffect(() => {
+    const endDrag = () => {
+      if (!dragState.current && resizing === null) return
+      dragState.current = null
+      setResizing(null)
+    }
+
+    const onMove = (event: MouseEvent) => {
+      const state = dragState.current
+      if (!state) return
+      // 兜底：鼠标移出窗口后松开（收不到 mouseup），buttons 会变 0，此时结束拖拽，
+      // 否则手柄会一直保持蓝色高亮（看起来像两栏一起被“选中”）
+      if (event.buttons === 0) {
+        endDrag()
+        return
+      }
+      const dx = event.clientX - state.startX
+      if (state.side === 'left') {
+        // 左侧栏：向右拖动变宽
+        setSidebarWidth(clamp(state.startWidth + dx, SIDEBAR_MIN, SIDEBAR_MAX))
+      } else {
+        // 右侧工作台：向左拖动变宽
+        setWorkbenchWidth(clamp(state.startWidth - dx, WORKBENCH_MIN, WORKBENCH_MAX))
+      }
+    }
+
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', endDrag)
+    window.addEventListener('pointerup', endDrag)
+    window.addEventListener('pointercancel', endDrag)
+    window.addEventListener('blur', endDrag)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', endDrag)
+      window.removeEventListener('pointerup', endDrag)
+      window.removeEventListener('pointercancel', endDrag)
+      window.removeEventListener('blur', endDrag)
+    }
+  }, [resizing])
+
+  useEffect(() => {
+    storeNumber('wd.sidebarWidth', sidebarWidth)
+  }, [sidebarWidth])
+
+  useEffect(() => {
+    storeNumber('wd.workbenchWidth', workbenchWidth)
+  }, [workbenchWidth])
+
+  // 选择隔离：浏览器原生选区可以跨栏（拖动选择离开某栏时会把另一栏一起选中）。
+  // 这里在鼠标按下时清除既有的跨栏选区，并在拖动过程中一旦选区越过所在栏边界就截断它。
+  useEffect(() => {
+    let activePane: Element | null = null
+
+    const paneOf = (node: Node | null): Element | null => {
+      let el: Node | null = node
+      if (el && el.nodeType === Node.TEXT_NODE) el = el.parentElement
+      if (!(el instanceof Element)) return null
+      return el.closest('[data-pane]')
+    }
+
+    const onMouseDown = (event: MouseEvent) => {
+      const pane = paneOf(event.target as Node)
+      activePane = pane
+      const selection = window.getSelection()
+      // 按下新的一栏时，清掉其它栏遗留的选区
+      if (pane && selection && selection.rangeCount > 0) {
+        const anchorPane = paneOf(selection.anchorNode)
+        const focusPane = paneOf(selection.focusNode)
+        if (anchorPane !== pane || focusPane !== pane) {
+          selection.removeAllRanges()
+        }
+      }
+    }
+
+    const onSelectionChange = () => {
+      if (!activePane) return
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
+      const range = selection.getRangeAt(0)
+      const startPane = paneOf(range.startContainer)
+      const endPane = paneOf(range.endContainer)
+      if (startPane === activePane && endPane !== activePane) {
+        // 选区越界：把选区收回到所在栏内
+        const clamped = range.cloneRange()
+        const paneNode = activePane
+        if (paneNode && paneNode.contains(range.startContainer)) {
+          try {
+            clamped.setEnd(paneNode, paneNode.childNodes.length)
+            selection.removeAllRanges()
+            selection.addRange(clamped)
+          } catch {
+            /* 边界异常时放弃截断 */
+          }
+        }
+      } else if (startPane !== activePane && endPane === activePane) {
+        const clamped = range.cloneRange()
+        const paneNode = activePane
+        if (paneNode && paneNode.contains(range.endContainer)) {
+          try {
+            clamped.setStart(paneNode, 0)
+            selection.removeAllRanges()
+            selection.addRange(clamped)
+          } catch {
+            /* 忽略 */
+          }
+        }
+      }
+    }
+
+    const onMouseUp = () => {
+      activePane = null
+    }
+
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('selectionchange', onSelectionChange)
+    window.addEventListener('mouseup', onMouseUp)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('selectionchange', onSelectionChange)
+      window.removeEventListener('mouseup', onMouseUp)
+    }
+  }, [])
 
   const copyUserMessage = async (id: string, content: string) => {
     try {
@@ -172,19 +339,39 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${resizing ? ' resizing' : ''}`}>
       <div className="main-columns">
-        <SessionList
-          conversations={conversations}
-          currentId={currentId}
-          connection={connection}
-          onSelect={selectConversation}
-          onCreate={() => createConversation()}
-          onDelete={deleteConversation}
-        />
+        {showSidebar && (
+          <>
+            <SessionList
+              conversations={conversations}
+              currentId={currentId}
+              connection={connection}
+              width={sidebarWidth}
+              onSelect={selectConversation}
+              onCreate={() => createConversation()}
+              onDelete={deleteConversation}
+              onCollapse={() => setShowSidebar(false)}
+            />
+            <div
+              className={`resize-handle${resizing === 'left' ? ' active' : ''}`}
+              title="拖动调整侧边栏宽度"
+              onMouseDown={beginResize('left')}
+            />
+          </>
+        )}
 
-        <div className="center">
+        <div className="center" data-pane="center">
           <div className="chat-header">
+            {!showSidebar && (
+              <button
+                className="ghost"
+                title="展开侧边栏"
+                onClick={() => setShowSidebar(true)}
+              >
+                <PanelLeftOpen size={15} />
+              </button>
+            )}
             <span className="chat-title">{currentTitle}</span>
             <span className={`status-pill ${running ? 'running' : ''}`}>
               <span className={`dot ${running ? 'warn' : 'ok'}`} />
@@ -246,12 +433,20 @@ export default function App() {
         </div>
 
         {showWorkbench && (
-          <Workbench
-            todos={todos}
-            artifacts={artifacts}
-            currentId={currentId}
-            tokens={tokens}
-          />
+          <>
+            <div
+              className={`resize-handle${resizing === 'right' ? ' active' : ''}`}
+              title="拖动调整工作台宽度"
+              onMouseDown={beginResize('right')}
+            />
+            <Workbench
+              todos={todos}
+              artifacts={artifacts}
+              currentId={currentId}
+              tokens={tokens}
+              width={workbenchWidth}
+            />
+          </>
         )}
       </div>
     </div>

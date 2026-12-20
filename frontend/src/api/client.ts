@@ -106,6 +106,19 @@ export const Rest = {
 
   artifactPreview: (path: string) => apiGet(`/api/artifacts?path=${encodeURIComponent(path)}`),
   artifactDownloadUrl: (path: string) => `/api/artifacts/download?path=${encodeURIComponent(path)}`,
+  artifactOpen: (path: string) => apiPost('/api/artifacts/open', { path }),
+  artifactReveal: (path: string) => apiPost('/api/artifacts/reveal', { path }),
+
+  /** 上传文件（原始二进制直传，文件名走 query），返回落盘后的绝对路径。 */
+  uploadFile: async (file: File): Promise<{ name: string; path: string; size: number }> => {
+    const response = await fetch(`/api/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    })
+    return parse<{ name: string; path: string; size: number }>(response)
+  },
 
   memoryStats: () => apiGet('/api/memory/stats'),
   memoryEntries: (limit = 100) => apiGet<{ entries: any[] }>(`/api/memory/entries?limit=${limit}`),

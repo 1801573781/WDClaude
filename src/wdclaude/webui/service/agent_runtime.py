@@ -79,6 +79,8 @@ class AgentRuntime:
         self._turn_index = 0
         self._done_emitted = False
         self._last_info_text = ""
+        # 是否已从事件日志重建过历史上下文（避免重复注入）
+        self.history_restored = False
 
     # ---------- 属性 ----------
 
@@ -196,7 +198,7 @@ class AgentRuntime:
                 "params": params or {},
             },
         )
-        self._emit_artifact_if_any(str(name or ""), params or {})
+        self._emit_artifact_if_any(str(name or ""), params or {}, raw)
 
     def _cb_on_todo_update(self, data: Any = None) -> None:
         """Todo 列表更新。"""
@@ -213,12 +215,15 @@ class AgentRuntime:
                     items.append(it)
         self.event_bus.push("todo_update", {"items": items})
 
-    def _cb_on_done(self, msg: str = "") -> None:
+    def _cb_on_done(self, msg: str = "", synthetic: bool = False) -> None:
         """done 消息（规格 D1 新增可选回调）。"""
 
         with self._lock:
             self._done_emitted = True
-        self.event_bus.push("done", {"message": str(msg or "")})
+        self.event_bus.push(
+            "done",
+            {"message": str(msg or ""), "synthetic": bool(synthetic)},
+        )
 
     # ---------- call_id 管理 ----------
 
@@ -240,29 +245,44 @@ class AgentRuntime:
 
     # ---------- 产物事件 ----------
 
-    def _emit_artifact_if_any(self, tool: str, params: Any) -> None:
-        """create / str_replace 等落盘工具 -> 推送 artifact 事件并记录。"""
+    def _emit_artifact_if_any(self, tool: str, params: Any, result: str = "") -> None:
+        """落盘类工具 -> 推送 artifact 事件并记录。
 
-        if tool not in {"create", "str_replace", "file_create", "file_str_replace"}:
-            return
-        path = ""
-        if isinstance(params, dict):
-            path = str(params.get("path") or "")
-        if not path:
-            return
-        artifact = {
-            "name": path.replace("\\", "/").rsplit("/", 1)[-1],
-            "path": path,
-            "kind": self._guess_kind(path),
-            "source_tool": tool,
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        self.event_bus.push("artifact", artifact)
-        if self.store is not None:
-            try:
-                self.store.append_artifact(self.conversation_id, artifact)
-            except Exception:  # noqa: BLE001
-                pass
+        - create / str_replace：参数中的 path 即产物路径
+        - image_generate / video_generate：从工具返回文本中解析落盘文件路径
+        """
+
+        paths: List[str] = []
+        if tool in {"create", "str_replace", "file_create", "file_str_replace"}:
+            if isinstance(params, dict):
+                path = str(params.get("path") or "")
+                if path:
+                    paths.append(path)
+        elif tool in {"image_generate", "video_generate"}:
+            import re
+
+            paths = re.findall(
+                r"^- (.+?\.(?:mp4|mov|webm|png|jpg|jpeg|webp|gif))",
+                str(result or ""),
+                flags=re.MULTILINE,
+            )
+        for path in paths:
+            path = str(path or "").strip()
+            if not path:
+                continue
+            artifact = {
+                "name": path.replace("\\", "/").rsplit("/", 1)[-1],
+                "path": path,
+                "kind": self._guess_kind(path),
+                "source_tool": tool,
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            self.event_bus.push("artifact", artifact)
+            if self.store is not None:
+                try:
+                    self.store.append_artifact(self.conversation_id, artifact)
+                except Exception:  # noqa: BLE001
+                    pass
 
     @staticmethod
     def _guess_kind(path: str) -> str:
@@ -275,6 +295,8 @@ class AgentRuntime:
             return "excel"
         if lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")):
             return "image"
+        if lowered.endswith((".mp4", ".mov", ".webm", ".avi", ".mkv")):
+            return "video"
         if lowered.endswith((".html", ".htm")):
             return "html"
         return "text"
@@ -388,7 +410,7 @@ class AgentRuntime:
             # 引擎未支持 on_done（当前版本）时，turn 结束时兜底补一个 done 事件，
             # 保证前端「任务完成」徽章一定出现（payload.synthetic 标注为兜底）。
             if not self._done_emitted and allowed_done_fallback():
-                self._cb_on_done(self._last_info_text or "任务完成")
+                self._cb_on_done("任务完成", synthetic=True)
 
     def _safe_finalize(self) -> None:
         """兜底收尾：把会话日志路径与 token 快照推给前端。"""
