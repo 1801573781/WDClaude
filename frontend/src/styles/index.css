@@ -456,6 +456,39 @@ textarea:focus {
   margin: 0 0 16px;
 }
 
+.project-root-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(680px, 100%);
+  margin-bottom: 16px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.project-root-pill:hover {
+  background: var(--accent-soft);
+  border-color: #c7d2fe;
+  color: var(--accent-ink);
+}
+
+.project-root-label {
+  flex-shrink: 0;
+  color: var(--text-faint);
+}
+
+.project-root-path {
+  min-width: 0;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .category-row {
   display: flex;
   flex-wrap: wrap;
@@ -1083,7 +1116,15 @@ textarea:focus {
   padding: 14px 14px 10px 16px;
 }
 
+.composer.hero .composer-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
 .composer.hero textarea {
+  flex: none;
+  width: 100%;
   min-height: 48px;
 }
 
@@ -1095,7 +1136,12 @@ textarea:focus {
 }
 
 .composer.hero .composer-tools {
-  justify-content: space-between;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.composer.hero .composer-tools .attach-btn {
+  margin-right: auto;
 }
 
 .composer-tip {

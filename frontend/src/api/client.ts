@@ -103,6 +103,8 @@ export const Rest = {
     apiGet<{ tree: any }>(`/api/project/tree?path=${encodeURIComponent(path)}&depth=${depth}`),
   projectFile: (path: string) => apiGet(`/api/project/file?path=${encodeURIComponent(path)}`),
   projectRoot: () => apiGet<{ project_root: string }>('/api/project/root'),
+  setProjectRoot: (projectRoot: string) =>
+    apiPost<{ ok: boolean; project_root: string }>('/api/project/root', { project_root: projectRoot }),
 
   artifactPreview: (path: string) => apiGet(`/api/artifacts?path=${encodeURIComponent(path)}`),
   artifactDownloadUrl: (path: string) => `/api/artifacts/download?path=${encodeURIComponent(path)}`,

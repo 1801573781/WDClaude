@@ -201,7 +201,8 @@ class LLMAPIMessage:
     def __init__(self, role: str = "mycode"):
         # Phase 2（设计文档 P4/11.2）：占位符与目录树锚点从 A 根改为 B 根（cwd）。
         # Agent 模式下 B 是用户项目；Self 模式下 B 即开发仓库。
-        self.project_root = _paths.b_root
+        # 若调用方（例如 Web 端）已显式设置 project_root，则以显式设置为准。
+        self.project_root = project_root_mgr.project_root or _paths.b_root
         self.role = role
 
         # 从同目录加载 sys_prompt.md 作为系统提示词

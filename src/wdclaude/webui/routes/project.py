@@ -75,4 +75,11 @@ async def set_project_root(request: Request) -> Any:
         return error("NOT_FOUND", str(exc), status=404)
     except PathNotAllowedError as exc:
         return error("FORBIDDEN", str(exc), status=403)
+    # 同步到引擎侧沙箱管理器（等价 CLI 执行 /init --proj_root）：后续代码读写以该目录为项目根
+    try:
+        from ...utility.llm_api_msg import project_root_mgr
+
+        await run_sync(project_root_mgr.set_project_root, path)
+    except Exception:  # noqa: BLE001
+        pass
     return ok(result)

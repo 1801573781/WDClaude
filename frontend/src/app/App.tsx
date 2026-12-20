@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, PanelLeftOpen, PanelRight } from 'lucide-react'
+import { Check, Copy, FolderOpen, PanelLeftOpen, PanelRight } from 'lucide-react'
 import { Rest } from '../api/client'
 import Composer from '../components/Composer'
 import SessionList from '../components/SessionList'
@@ -50,6 +50,7 @@ export default function App() {
   const [authed, setAuthed] = useState(true)
   const [commands, setCommands] = useState<string[]>([])
   const [tokens, setTokens] = useState<any>(null)
+  const [projectRoot, setProjectRootState] = useState('')
   const [draft, setDraft] = useState('')
   const [category, setCategory] = useState(CATEGORIES[0].key)
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -266,6 +267,27 @@ export default function App() {
       .catch(() => setTokens(null))
   }, [currentId, turns.length])
 
+  useEffect(() => {
+    if (!authed) return
+    Rest.projectRoot()
+      .then((data) => setProjectRootState(String(data?.project_root || '')))
+      .catch(() => setProjectRootState(''))
+  }, [authed])
+
+  /** 在页面内指定项目目录（等价 CLI 的 /init --proj_root）。 */
+  const changeProjectRoot = async () => {
+    const input = window.prompt('请输入项目目录的绝对路径', projectRoot)
+    if (input === null) return
+    const value = input.trim()
+    if (!value) return
+    try {
+      const data = await Rest.setProjectRoot(value)
+      setProjectRootState(String(data?.project_root || value))
+    } catch (error: any) {
+      window.alert(`设置项目目录失败：${error?.message || '未知错误'}`)
+    }
+  }
+
   // 新消息到达时滚到底部
   useEffect(() => {
     const el = streamRef.current
@@ -393,6 +415,15 @@ export default function App() {
               <div className="welcome">
                 <img className="welcome-logo" src="/logo.png" alt="WDClaude" />
                 <h1 className="welcome-title">WDClaude，我帮你</h1>
+                <button
+                  className="project-root-pill"
+                  title={projectRoot || '点击设置项目目录'}
+                  onClick={changeProjectRoot}
+                >
+                  <FolderOpen size={13} />
+                  <span className="project-root-label">项目目录</span>
+                  <span className="project-root-path">{projectRoot || '未设置'}</span>
+                </button>
                 <div className="category-row">
                   {CATEGORIES.map((item) => (
                     <button
