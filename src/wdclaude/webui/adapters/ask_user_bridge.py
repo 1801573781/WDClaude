@@ -13,10 +13,35 @@ CLI 不注册 provider，行为逐字不变。
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 __all__ = ["AskUserBridge", "get_default_bridge"]
+
+
+def _shutdown_mgr() -> Optional[object]:
+    """惰性导入全局 shutdown 管理器（中断标志所在）；不可用时返回 None。"""
+
+    try:
+        from ...utility import shutdown as shutdown_module  # type: ignore
+
+        return getattr(shutdown_module, "shutdown_mgr", None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_interrupted() -> bool:
+    """全局中断标志是否已置位（等待循环每 0.2 秒检查一次，及时响应停止按钮）。"""
+
+    mgr = _shutdown_mgr()
+    if mgr is None:
+        return False
+    flag = getattr(mgr, "is_interrupted", None)
+    try:
+        return bool(flag()) if callable(flag) else False
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class AskUserBridge:
@@ -30,6 +55,7 @@ class AskUserBridge:
         self._pending: Dict[str, Dict[str, Any]] = {}
         self._events: Dict[str, threading.Event] = {}
         self._answers: Dict[str, str] = {}
+        self._emitters: Dict[str, Optional[Callable[[str, Dict[str, Any]], None]]] = {}
 
     # ---------- 注册到工具 ----------
 
@@ -79,6 +105,7 @@ class AskUserBridge:
         with self._lock:
             self._pending[request_id] = payload
             self._events[request_id] = event
+            self._emitters[request_id] = emitter
 
         if emitter is not None:
             try:
@@ -86,16 +113,59 @@ class AskUserBridge:
             except Exception:  # noqa: BLE001
                 pass
 
-        waited = event.wait(timeout if timeout is not None else self._timeout)
+        # 等待回答：每 0.2 秒轮询一次中断标志，停止按钮能立即结束等待，
+        # 不必干等满 10 分钟超时
+        deadline = time.time() + (timeout if timeout is not None else self._timeout)
+        answered = False
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            if event.wait(min(0.2, remaining)):
+                answered = True
+                break
+            if _is_interrupted():
+                self._answers.setdefault(request_id, "")
+                answered = True
+                break
 
         with self._lock:
             answer = self._answers.pop(request_id, "")
             self._pending.pop(request_id, None)
             self._events.pop(request_id, None)
+            self._emitters.pop(request_id, None)
 
-        if not waited:
+        if not answered:
+            # 超时/取消：补发 answer_ack，让已连接的界面收起「等待你的回答」
+            if emitter is not None:
+                try:
+                    emitter(
+                        "answer_ack",
+                        {"request_id": request_id, "answer": "（等待回答超时，已按未提供输入继续）"},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return ""
         return answer
+
+    def resend_pending(self, conversation_id: str, emitter: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> int:
+        """把该会话仍待回答的问题重新推给新连接（刷新/重连后不丢提问）。"""
+
+        if emitter is None:
+            return 0
+        count = 0
+        for payload in self.list_pending(conversation_id):
+            request_id = str(payload.get("request_id") or "")
+            with self._lock:
+                em = self._emitters.get(request_id)
+            # 优先用本次传入的新连接回调（新订阅者才会收到补发），旧回调仅作兜底
+            target = emitter or em
+            try:
+                target("ask_user", payload)
+                count += 1
+            except Exception:  # noqa: BLE001
+                continue
+        return count
 
     # ---------- 外部提交回答 ----------
 
@@ -134,8 +204,13 @@ class AskUserBridge:
 
 _BRIDGE = AskUserBridge()
 
-# 当前活跃会话（供 provider 默认查找 emit 通道）
-_ACTIVE: Dict[str, Any] = {}
+# 当前活跃会话（线程局部）：请求线程在 runtime.send() 期间登记，
+# worker 线程启动时通过 inherit_context() 继承一份，保证「send 已返回、
+# worker 稍后才跑工具」时仍能找到该会话的事件总线（否则 ask_user 事件永远推不出去）。
+_CTX = threading.local()
+
+# 跨线程传递用：{thread_ident: (conversation_id, emitter)}
+_CONTEXT_BY_THREAD: Dict[int, tuple] = {}
 
 
 def get_default_bridge() -> AskUserBridge:
@@ -145,24 +220,56 @@ def get_default_bridge() -> AskUserBridge:
 
 
 def current_conversation_id() -> Optional[str]:
-    """返回当前正在执行的会话 id（供无参 provider 使用）。"""
+    """返回当前线程绑定的会话 id（供无参 provider 使用）。"""
 
-    return _ACTIVE.get("conversation_id")
+    return getattr(_CTX, "conversation_id", None)
 
 
 def set_current_conversation(conversation_id: Optional[str], emitter: Optional[Callable[..., Any]] = None) -> None:
-    """登记当前执行会话，便于 provider 推送事件到该会话的事件总线。"""
+    """在**当前线程**登记活跃会话（请求线程调用；worker 线程用 inherit_context 继承）。"""
 
     if conversation_id is None:
-        _ACTIVE.clear()
+        _CTX.conversation_id = None
+        _CTX.emitter = None
+        _CONTEXT_BY_THREAD.pop(threading.get_ident(), None)
         return
-    _ACTIVE["conversation_id"] = conversation_id
-    _ACTIVE["emitter"] = emitter
+    _CTX.conversation_id = conversation_id
+    _CTX.emitter = emitter
+    _CONTEXT_BY_THREAD[threading.get_ident()] = (conversation_id, emitter)
+
+
+def take_context() -> Optional[tuple]:
+    """取出当前线程登记的上下文（供 worker 创建前捕获）。"""
+
+    ctx = getattr(_CTX, "conversation_id", None)
+    if ctx is None:
+        return None
+    return (ctx, getattr(_CTX, "emitter", None))
+
+
+def bind_context(context: Optional[tuple]) -> None:
+    """把捕获的上下文绑定到**当前线程**（worker 线程入口调用）。"""
+
+    if not context:
+        return
+    _CTX.conversation_id = context[0]
+    _CTX.emitter = context[1]
+
+
+def clear_current_thread_context() -> None:
+    """清理当前线程的上下文（worker 线程结束时调用，避免线程复用串味）。"""
+
+    _CTX.conversation_id = None
+    _CTX.emitter = None
+    _CONTEXT_BY_THREAD.pop(threading.get_ident(), None)
 
 
 def provide_with_active(question: str, choices: Optional[List[str]] = None) -> str:
-    """provider 实现：使用当前活跃会话的事件总线推送 ask_user。"""
+    """provider 实现：用当前线程绑定的会话事件总线推送 ask_user。"""
 
     active_id = current_conversation_id()
-    emitter = _ACTIVE.get("emitter")
+    emitter = getattr(_CTX, "emitter", None)
+    if active_id is None:
+        # 兜底：worker 未继承上下文（理论上不会发生），仍以"无会話"方式阻塞等待
+        active_id = ""
     return _BRIDGE.provide(question, choices, conversation_id=active_id, emitter=emitter)

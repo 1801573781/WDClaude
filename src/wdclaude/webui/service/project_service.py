@@ -87,6 +87,17 @@ class ProjectService:
         self._load_allowed_roots()
         return {"ok": True, "project_root": str(self._project_root)}
 
+    def add_root(self, path: str) -> Dict[str, Any]:
+        """把第二个目录（workspace）加入允许访问的根（需目录存在）。"""
+
+        target = Path(path)
+        if not target.exists() or not target.is_dir():
+            return {"ok": False, "path": path}
+        resolved = target.resolve()
+        if resolved not in self._allowed:
+            self._allowed.append(resolved)
+        return {"ok": True, "path": str(resolved)}
+
     # ---------- 沙箱校验 ----------
 
     def resolve(self, raw_path: str) -> Path:

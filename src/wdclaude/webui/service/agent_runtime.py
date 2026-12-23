@@ -322,19 +322,29 @@ class AgentRuntime:
 
         self.event_bus.push("turn_start", {"turn": self._turn_index, "user_message": user_message})
 
+        # 捕获调用线程（请求线程）登记的提问上下文，交给 worker 线程继承
+        # （请求线程的 runtime.send() 立即返回并清理上下文，worker 稍后跑工具时
+        #  需要靠这份副本来定位本会话的事件总线推送 ask_user 事件）
+        from ..adapters import ask_user_bridge
+
+        ctx = ask_user_bridge.take_context()
+
         self._worker = threading.Thread(
             target=self._run_worker,
-            args=(user_message,),
+            args=(user_message, ctx),
             name=f"webui-worker-{self.conversation_id}",
             daemon=True,
         )
         self._worker.start()
         return {"ok": True, "code": "ACCEPTED", "message": "已受理"}
 
-    def _run_worker(self, user_message: str) -> None:
+    def _run_worker(self, user_message: str, ctx: Any = None) -> None:
         """worker 线程主体：加闸门、跑 QueryLoop、兜底收尾。"""
 
         started = time.time()
+        from ..adapters import ask_user_bridge
+
+        ask_user_bridge.bind_context(ctx)
         if self.gate is not None:
             self.gate.acquire(self.conversation_id)
 
@@ -358,6 +368,7 @@ class AgentRuntime:
                 },
             )
         finally:
+            ask_user_bridge.clear_current_thread_context()
             self._safe_finalize()
             self._turn_index += 1
             self.event_bus.push(

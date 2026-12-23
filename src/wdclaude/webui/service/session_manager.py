@@ -232,9 +232,14 @@ class SessionManager:
         if ok:
             entry = self.get(conversation_id)
             if entry is not None:
+                # 推送 answer_ack 并落日志：刷新/重连后前端据此把提问标记为已回答，
+                # 否则历史事件重放会把已答问题重新显示成「等待你的回答」
                 entry.event_bus.push(
-                    "info",
-                    {"text": f"已收到用户回答（request_id={request_id}）", "level": "info"},
+                    "answer_ack",
+                    {
+                        "request_id": str(request_id or ""),
+                        "answer": "" if answer is None else str(answer),
+                    },
                 )
         return ok
 

@@ -70,9 +70,37 @@ export async function apiDelete<T = any>(path: string): Promise<T> {
 
 export const Rest = {
   health: () => apiGet('/api/health'),
-  me: () => apiGet<{ authenticated: boolean; auth_enabled: boolean }>('/api/auth/me'),
-  login: (password: string) => apiPost<{ token: string; expires_at: number }>('/api/auth/login', { password }),
+  me: () =>
+    apiGet<{
+      authenticated: boolean
+      auth_enabled: boolean
+      username?: string
+      code_project?: string
+      workspace?: string
+      settings_ready?: boolean
+    }>('/api/auth/me'),
+  login: (password: string, username = 'adm') =>
+    apiPost<{ token: string; username?: string; expires_at: number }>('/api/auth/login', {
+      password,
+      username,
+    }),
   logout: () => apiPost('/api/auth/logout'),
+
+  getSettings: () =>
+    apiGet<{ username: string; code_project: string; workspace: string; settings_ready: boolean }>(
+      '/api/settings',
+    ),
+  pickDir: (initial = '', title = '选择目录') =>
+    apiPost<{ path: string }>('/api/settings/pick-dir', { initial, title }),
+  saveSettings: (code_project: string, workspace: string) =>
+    apiPost<{ username: string; code_project: string; workspace: string; settings_ready: boolean }>(
+      '/api/settings',
+      { code_project, workspace },
+    ),
+  deleteSettings: (field = '') =>
+    apiDelete<{ username: string; code_project: string; workspace: string; settings_ready: boolean }>(
+      `/api/settings${field ? `?field=${encodeURIComponent(field)}` : ''}`,
+    ),
 
   listConversations: () => apiGet<{ items: any[]; total: number }>('/api/conversations'),
   createConversation: (title = '新会话', project_root = '') =>

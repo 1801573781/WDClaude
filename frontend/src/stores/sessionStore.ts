@@ -3,7 +3,7 @@
 import { create } from 'zustand'
 import { Rest } from '../api/client'
 import { ConversationSocket, type ConnectionState } from '../api/ws'
-import { applyEvent, rebuildTranscript } from '../lib/eventReducer'
+import { applyAnswer, applyEvent, rebuildTranscript } from '../lib/eventReducer'
 import type { ChatMessage, Turn } from '../lib/types'
 
 interface SessionState {
@@ -126,6 +126,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (event.type === 'status') {
         const phase = String(event.payload?.phase ?? '')
         if (phase === 'thinking_start' || phase === 'thinking_end') {
+          // 轮次边界（Thinking-N 开始/结束）：交给归约器记录到 turn 上，
+          // 用于界面识别当前在第几轮；不改变会话的 running 状态。
+          set({ turns: applyEvent([...state.turns], event) })
           return
         }
         set({
@@ -146,6 +149,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (event.type === 'artifact') {
         const artifact = event.payload || {}
         set({ artifacts: [...state.artifacts, artifact] })
+      }
+      if (event.type === 'ask_user') {
+        // 等待用户回答：归约器会把提问挂到 turn 上并置 waitingUser。
+        // 同时把会话状态置为 waiting，避免界面误显示"生成中"。
+        set({ status: 'waiting_user' })
+      }
+      if (event.type === 'answer_ack') {
+        set({ status: state.running ? 'running' : 'idle' })
       }
       const nextTurns = applyEvent([...state.turns], event)
       set({ turns: nextTurns })
@@ -228,6 +239,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   interrupt: async () => {
     const id = get().currentId
     if (!id) return
+    // 等待中的提问会被服务端按「中断」结束等待，这里同步清掉等待态与状态徽章，
+    // 避免界面停留在"等你回答"而任务其实已经停了。
+    const turns = [...get().turns]
+    for (const turn of turns) {
+      for (const item of turn.items) {
+        if (item.kind === 'ask_user' && !item.answered) {
+          item.answer = '（已停止）'
+          item.answered = true
+        }
+      }
+      if (turn.waitingUser) {
+        turn.waitingUser = false
+      }
+    }
+    set({ turns, status: get().running ? 'running' : 'idle' })
     try {
       await Rest.interrupt(id)
     } catch {
@@ -238,10 +264,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   answerQuestion: async (requestId: string, answer: string) => {
     const id = get().currentId
     if (!id) return
+    // 先把回答落到本地回合（界面立刻收起交互面板），再提交给服务端
+    set({ turns: applyAnswer([...get().turns], requestId, answer) })
     try {
       await Rest.answer(id, requestId, answer)
     } catch {
-      /* 忽略 */
+      // REST 失败（例如鉴权过期）时改走 WebSocket 再提交一次；两者都失败保持静默
+      const socket = get().socket
+      try {
+        socket?.answer(requestId, answer)
+      } catch {
+        /* 忽略 */
+      }
     }
   },
 }))

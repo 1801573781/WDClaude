@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, FolderOpen, PanelLeftOpen, PanelRight } from 'lucide-react'
+import { Check, Copy, PanelLeftOpen, PanelRight } from 'lucide-react'
 import { Rest } from '../api/client'
 import Composer from '../components/Composer'
 import SessionList from '../components/SessionList'
+import SettingsModal, { type DirSettings } from '../components/SettingsModal'
 import TurnCard from '../components/TurnCard'
 import Workbench from '../components/Workbench'
 import { useSessionStore } from '../stores/sessionStore'
@@ -51,6 +52,13 @@ export default function App() {
   const [commands, setCommands] = useState<string[]>([])
   const [tokens, setTokens] = useState<any>(null)
   const [projectRoot, setProjectRootState] = useState('')
+  const [username, setUsername] = useState('adm')
+  const [settings, setSettings] = useState<DirSettings>({
+    username: 'adm',
+    code_project: '',
+    workspace: '',
+  })
+  const [showSettings, setShowSettings] = useState(false)
   const [draft, setDraft] = useState('')
   const [category, setCategory] = useState(CATEGORIES[0].key)
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -237,8 +245,9 @@ export default function App() {
   useEffect(() => {
     ;(async () => {
       try {
-        await Rest.me()
+        const me = await Rest.me()
         setAuthed(true)
+        if (me?.username) setUsername(me.username)
       } catch {
         setAuthed(false)
         setReady(true)
@@ -269,24 +278,26 @@ export default function App() {
 
   useEffect(() => {
     if (!authed) return
-    Rest.projectRoot()
-      .then((data) => setProjectRootState(String(data?.project_root || '')))
-      .catch(() => setProjectRootState(''))
+    Rest.getSettings()
+      .then((data) => {
+        const next: DirSettings = {
+          username: data?.username || username,
+          code_project: data?.code_project || '',
+          workspace: data?.workspace || '',
+          settings_ready: Boolean(data?.code_project && data?.workspace),
+        }
+        setSettings(next)
+        setUsername(next.username)
+        setProjectRootState(next.code_project || '')
+        if (!next.settings_ready) setShowSettings(true)
+      })
+      .catch(() => {
+        /* 读取失败不阻塞界面 */
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed])
 
-  /** 在页面内指定项目目录（等价 CLI 的 /init --proj_root）。 */
-  const changeProjectRoot = async () => {
-    const input = window.prompt('请输入项目目录的绝对路径', projectRoot)
-    if (input === null) return
-    const value = input.trim()
-    if (!value) return
-    try {
-      const data = await Rest.setProjectRoot(value)
-      setProjectRootState(String(data?.project_root || value))
-    } catch (error: any) {
-      window.alert(`设置项目目录失败：${error?.message || '未知错误'}`)
-    }
-  }
+  /** 打开「配置」弹窗（设置编码项目目录与工作区）。 */
 
   // 新消息到达时滚到底部
   useEffect(() => {
@@ -315,15 +326,23 @@ export default function App() {
 
   const isEmpty = messages.length === 0 && turns.length === 0
 
+  const settingsReady = Boolean(settings.code_project && settings.workspace)
+
   const activeCategory = CATEGORIES.find((item) => item.key === category) || CATEGORIES[0]
 
-  const statusLabel = running ? '生成中' : status === 'idle' ? '空闲' : status
+  const statusLabel =
+    status === 'waiting_user' ? '等待你的回答' : running ? '生成中' : status === 'idle' ? '空闲' : status
 
   // 空态从场景胶囊进入时，自动把场景名作为技能触发词拼到消息最前面，
   // 让后端按对应 Skill 执行；进入会话后按用户原文发送。
   const submitText = (text: string) => {
     const value = text.trim()
     if (!value) return
+    if (!settingsReady) {
+      // 需求 6：未设置编码项目目录与 workspace 前不允许做任何事
+      setShowSettings(true)
+      return
+    }
     void sendMessage(isEmpty ? `${activeCategory.label}：${value}` : value)
   }
 
@@ -362,6 +381,17 @@ export default function App() {
 
   return (
     <div className={`app-shell${resizing ? ' resizing' : ''}`}>
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onClose={() => setShowSettings(false)}
+          onSaved={(next) => {
+            setSettings(next)
+            setUsername(next.username || username)
+            setProjectRootState(next.code_project || '')
+          }}
+        />
+      )}
       <div className="main-columns">
         {showSidebar && (
           <>
@@ -370,10 +400,20 @@ export default function App() {
               currentId={currentId}
               connection={connection}
               width={sidebarWidth}
+              username={username}
               onSelect={selectConversation}
               onCreate={() => createConversation()}
               onDelete={deleteConversation}
               onCollapse={() => setShowSidebar(false)}
+              onOpenSettings={() => setShowSettings(true)}
+              onLogout={async () => {
+                try {
+                  await Rest.logout()
+                } catch {
+                  /* 忽略 */
+                }
+                setAuthed(false)
+              }}
             />
             <div
               className={`resize-handle${resizing === 'left' ? ' active' : ''}`}
@@ -415,15 +455,11 @@ export default function App() {
               <div className="welcome">
                 <img className="welcome-logo" src="/logo.png" alt="WDClaude" />
                 <h1 className="welcome-title">WDClaude，我帮你</h1>
-                <button
-                  className="project-root-pill"
-                  title={projectRoot || '点击设置项目目录'}
-                  onClick={changeProjectRoot}
-                >
-                  <FolderOpen size={13} />
-                  <span className="project-root-label">项目目录</span>
-                  <span className="project-root-path">{projectRoot || '未设置'}</span>
-                </button>
+                {!settingsReady && (
+                  <div className="settings-warning">
+                    请先在左下角用户名菜单中的「配置」里设置编码项目目录与工作区，否则无法开始任何任务。
+                  </div>
+                )}
                 <div className="category-row">
                   {CATEGORIES.map((item) => (
                     <button

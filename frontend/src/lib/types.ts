@@ -1,10 +1,29 @@
 /** 前端共享类型定义。 */
 
+export interface AskUserItem {
+  kind: 'ask_user'
+  request_id: string
+  question: string
+  choices: string[]
+  answer?: string
+  answered?: boolean
+  step?: number
+}
+
 export type TurnItem =
-  | { kind: 'reasoning'; text: string }
-  | { kind: 'text'; text: string }
-  | { kind: 'info'; text: string; level: string }
-  | { kind: 'tool'; call_id: string; tool: string; params: any; result?: string; truncated?: boolean }
+  | { kind: 'reasoning'; text: string; turn?: number; step?: number }
+  | { kind: 'text'; text: string; step?: number }
+  | { kind: 'info'; text: string; level: string; step?: number }
+  | {
+      kind: 'tool'
+      call_id: string
+      tool: string
+      params: any
+      result?: string
+      truncated?: boolean
+      step?: number
+    }
+  | AskUserItem
 
 export interface Turn {
   id: string
@@ -17,6 +36,12 @@ export interface Turn {
   doneSynthetic?: boolean
   todos: any[]
   errors: string[]
+  /** 引擎内部轮次（Thinking-N 的 N），用于把同一轮的思考/工具归到一步 */
+  loopTurn?: number
+  /** 是否正在等待模型响应（thinking_start 与 thinking_end 之间） */
+  thinking?: boolean
+  /** 正在等待用户回答问题 */
+  waitingUser?: boolean
 }
 
 export interface ChatMessage {

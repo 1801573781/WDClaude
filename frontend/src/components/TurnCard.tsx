@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, ChevronDown, ChevronRight, Clock, Copy } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Clock, Copy, MessageCircleQuestion } from 'lucide-react'
+import AskUserPanel from './AskUserPanel'
 import ToolCard from './ToolCard'
-import type { Turn, TurnItem } from '../lib/types'
+import type { AskUserItem, Turn, TurnItem } from '../lib/types'
+import { useSessionStore } from '../stores/sessionStore'
 
 const NOISE_INFO_RE = /^(Thinking-\d+,\s*(开始|结束)时间[:：]|执行\s*\d+\s*个工具)/
 // 「重要结果」类提示（工具落盘、保存成功等）：从系统提示里提出来，醒目展示在正文区
@@ -25,10 +27,84 @@ function isTool(item: TurnItem): item is Extract<TurnItem, { kind: 'tool' }> {
   return item.kind === 'tool'
 }
 
+type StepGroup = {
+  key: string
+  step?: number
+  items: TurnItem[]
+}
+
+/** 把扁平 items 按引擎轮次（step）切成若干步，保持原始时序。
+ *  没有 step 的条目（说明文字、系统提示等）归入当前步；若位于最前则单独成组。 */
+function groupSteps(items: TurnItem[]): StepGroup[] {
+  const groups: StepGroup[] = []
+  let current: StepGroup | null = null
+  for (const item of items) {
+    const step = 'step' in item && typeof item.step === 'number' ? item.step : undefined
+    if (step !== undefined && step > 0) {
+      if (!current || current.step !== step) {
+        current = { key: `step_${step}_${groups.length}`, step, items: [] }
+        groups.push(current)
+      }
+      current.items.push(item)
+    } else if (current) {
+      current.items.push(item)
+    } else {
+      const head = groups[groups.length - 1]
+      if (head && head.step === undefined) {
+        head.items.push(item)
+      } else {
+        current = { key: `head_${groups.length}`, items: [item] }
+        groups.push(current)
+      }
+    }
+  }
+  return groups
+}
+
+function stepSummary(items: TurnItem[]): string {
+  let reasoning = 0
+  let tools = 0
+  let texts = 0
+  for (const item of items) {
+    if (item.kind === 'reasoning') reasoning += 1
+    else if (item.kind === 'tool') tools += 1
+    else if (item.kind === 'text') texts += 1
+  }
+  const parts: string[] = []
+  if (reasoning > 0) parts.push('思考')
+  if (tools > 0) parts.push(`${tools} 个工具`)
+  if (texts > 0) parts.push('回复')
+  return parts.join(' · ') || '内容'
+}
+
 export default function TurnCard({ turn }: { turn: Turn }) {
-  const [showReasoning, setShowReasoning] = useState(false)
   const [showInfo, setShowInfo] = useState(true)
   const [copied, setCopied] = useState(false)
+  const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({})
+  const answerQuestion = useSessionStore((s) => s.answerQuestion)
+
+  // 步骤默认收起；仅展开当前仍在进行的最后一步（历史步骤不占屏）
+  // 注意：归约器对 turn.items 是原地 push（可变更新），数组引用不变，
+  // 若用 useMemo([turn.items]) 会一直命中缓存、新条目永远不显示。
+  // 这里每轮直接重算（线性开销，可忽略）。
+  const groups = groupSteps(turn.items)
+  const lastKey = groups.length > 0 ? groups[groups.length - 1].key : ''
+  // 回合结束后默认展开「最后一个含正文回复的步骤」，否则收完所有步骤后看不到最终回答
+  let answerKey = lastKey
+  for (let i = groups.length - 1; i >= 0; i -= 1) {
+    if (groups[i].items.some(isText)) {
+      answerKey = groups[i].key
+      break
+    }
+  }
+  const isStepOpen = (group: StepGroup): boolean => {
+    const explicit = openSteps[group.key]
+    if (explicit !== undefined) return explicit
+    return turn.endedAt ? group.key === answerKey : group.key === lastKey
+  }
+  const toggleStep = (group: StepGroup) => {
+    setOpenSteps((prev) => ({ ...prev, [group.key]: !isStepOpen(group) }))
+  }
 
   const doneMessage = (turn.doneMessage || '').trim()
   // 只有 LLM 真正输出的 done 才展示横幅；引擎兜底的 synthetic「任务完成」不展示，
@@ -40,8 +116,8 @@ export default function TurnCard({ turn }: { turn: Turn }) {
     !turn.doneSynthetic &&
     doneMessage !== '任务完成' &&
     !bodyText.includes(doneMessage)
-  const reasoning = turn.items.filter(isReasoning)
   const tools = turn.items.filter(isTool)
+  const reasoningCount = turn.items.filter(isReasoning).filter((it) => Boolean(it.text.trim())).length
   const allInfos = turn.items
     .filter(isInfo)
     .filter((item) => !NOISE_INFO_RE.test(item.text))
@@ -54,7 +130,43 @@ export default function TurnCard({ turn }: { turn: Turn }) {
 
   const finished = Boolean(turn.endedAt)
   const seconds = turn.durationMs ? (turn.durationMs / 1000).toFixed(1) : ''
-  const hasBody = texts.length > 0 || tools.length > 0
+  const hasBody = texts.length > 0 || tools.length > 0 || groups.length > 0
+  const askItems = turn.items.filter(
+    (item): item is AskUserItem => item.kind === 'ask_user',
+  )
+
+  const renderItem = (item: TurnItem, idx: number) => {
+    if (item.kind === 'reasoning') {
+      return (
+        <div className="reasoning-body" key={`r_${idx}`}>
+          {item.text}
+        </div>
+      )
+    }
+    if (item.kind === 'text') {
+      return (
+        <div className="markdown-body" key={`t_${idx}`}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
+        </div>
+      )
+    }
+    if (item.kind === 'tool') {
+      return <ToolCard key={item.call_id || `tool_${idx}`} item={item} />
+    }
+    if (item.kind === 'info') {
+      if (NOISE_INFO_RE.test(item.text)) return null
+      return (
+        <div className={`info-line ${item.level}`} key={`i_${idx}`}>
+          {item.text}
+        </div>
+      )
+    }
+    if (item.kind === 'ask_user') {
+      // 交互提问统一在步骤列表下方渲染，保证等待回答时一定可见
+      return null
+    }
+    return null
+  }
 
   const copyAnswer = async () => {
     if (!bodyText) return
@@ -71,19 +183,45 @@ export default function TurnCard({ turn }: { turn: Turn }) {
     <div className="turn-card">
       <img className="turn-avatar" src="/logo.png" alt="WDClaude" />
       <div className="turn-body">
-        {reasoning.length > 0 && (
-          <div className="reasoning-wrap">
-            <span className="collapsible-head" onClick={() => setShowReasoning((v) => !v)}>
-              {showReasoning ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              {finished && seconds ? `已深度思考（用时 ${seconds} 秒）` : '深度思考中…'}
-            </span>
-            {showReasoning && (
-              <div className="reasoning-body">
-                {reasoning.map((item, idx) => (
-                  <div key={idx}>{item.text}</div>
-                ))}
+        <div className="step-stack">
+          {groups.map((group, groupIdx) => (
+            <div key={group.key} className="step-block">
+              <div className="step-row">
+                <button
+                  className="collapsible-head step-head"
+                  onClick={() => toggleStep(group)}
+                  title="展开/收起这一段执行过程"
+                >
+                  {isStepOpen(group) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>{group.step !== undefined ? `第 ${group.step} 轮` : '开头的说明'}</span>
+                  <span className="step-summary">{stepSummary(group.items)}</span>
+                </button>
               </div>
-            )}
+              {isStepOpen(group) && (
+                <div className="step-body">
+                  {group.items.map((item, idx) => renderItem(item, idx))}
+                </div>
+              )}
+              {!isStepOpen(group) && groupIdx === groups.length - 1 && !finished && (
+                <div className="step-live">
+                  {turn.thinking ? '深度思考中…' : turn.waitingUser ? '等待你的回答…' : '执行中…'}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {askItems.length > 0 && (
+          <div className="ask-stack">
+            {askItems.map((item) => (
+              <AskUserPanel
+                key={item.request_id || `ask_${item.step || 0}`}
+                item={item}
+                onAnswer={(requestId, answer) => {
+                  void answerQuestion(requestId, answer)
+                }}
+              />
+            ))}
           </div>
         )}
 
@@ -94,26 +232,12 @@ export default function TurnCard({ turn }: { turn: Turn }) {
           </div>
         )}
 
-        {texts.map((item, idx) => (
-          <div className="markdown-body" key={`text_${idx}`}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
-          </div>
-        ))}
-
         {keyInfos.length > 0 && (
           <div className="result-lines">
             {keyInfos.map((item, idx) => (
               <div className="result-line" key={`key_${idx}`}>
                 {item.text}
               </div>
-            ))}
-          </div>
-        )}
-
-        {tools.length > 0 && (
-          <div className="tool-stack">
-            {tools.map((item) => (
-              <ToolCard key={item.call_id} item={item} />
             ))}
           </div>
         )}
@@ -139,12 +263,25 @@ export default function TurnCard({ turn }: { turn: Turn }) {
           </div>
         ))}
 
+        {groups.length > 1 && finished && reasoningCount > 0 && (
+          <div className="turn-summary-line">
+            共 {groups.filter((g) => g.step !== undefined).length} 轮思考 · {tools.length} 个工具调用 · 用时 {seconds || '-'} 秒
+          </div>
+        )}
+
+        {turn.waitingUser && (
+          <div className="thinking-line waiting-user">
+            <MessageCircleQuestion size={13} />
+            <span>等待你的回答…</span>
+          </div>
+        )}
+
         {!hasBody && !finished && (
           <div className="thinking-line">
             <span className="dot-anim" />
             <span className="dot-anim" />
             <span className="dot-anim" />
-            <span>正在处理…</span>
+            <span>{turn.thinking ? '深度思考中…' : '正在处理…'}</span>
           </div>
         )}
 

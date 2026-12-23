@@ -66,6 +66,42 @@ def _stop_spinner(all_done, thread, output_lock):
             sys.stdout.flush()
 
 
+def _ask_startup_dirs() -> None:
+    """CLI 启动时依次要求输入编码项目目录（code_project）与工作区（workspace）。
+
+    输入为空时使用默认值（code_project 默认当前目录，workspace 默认同 code_project）。
+    结果写入 paths 运行时根，并同步到 project_root_mgr。
+    """
+    try:
+        from wdclaude.paths import set_code_project, set_workspace, paths
+    except Exception:  # noqa: BLE001
+        return
+
+    default_code = str(paths.b_root)
+    try:
+        code_in = input(f"请输入编码项目目录（code_project，默认 {default_code}）：").strip()
+    except EOFError:
+        code_in = ""
+    code_project = code_in or default_code
+
+    try:
+        ws_in = input(f"请输入工作区目录（workspace，默认 {code_project}）：").strip()
+    except EOFError:
+        ws_in = ""
+    workspace = ws_in or code_project
+
+    set_code_project(code_project)
+    set_workspace(workspace)
+    try:
+        from wdclaude.utility.llm_api_msg import project_root_mgr
+
+        project_root_mgr.set_project_root(code_project)
+    except Exception:  # noqa: BLE001
+        pass
+    print(f"[WDClaude] 编码项目目录: {code_project}")
+    print(f"[WDClaude] 工作区目录: {workspace}")
+
+
 def main():
     """主函数"""
     import argparse
@@ -185,6 +221,9 @@ def main():
         cli = MyClaudeCLI(role=args.role)
         cli.run_test_mode(args.prompt, test_output_path=args.test_output)
         return
+
+    # ── 启动目录设置（需求 2/3）：先要求输入编码项目目录，再要求输入 workspace ──
+    _ask_startup_dirs()
 
     # 首启 bootstrap（v2.0 第 5 章）：B/.wdclaude 骨架 + 默认配置 + 依赖自检
     from wdclaude.bootstrap import ensure_first_run

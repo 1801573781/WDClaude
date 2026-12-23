@@ -8,6 +8,25 @@ function nextId(prefix: string): string {
   return `${prefix}_${counter}`
 }
 
+/** 把用户对提问的回答写回对应的 ask_user 项（取消等待态）。 */
+export function applyAnswer(turns: Turn[], requestId: string, answer: string): Turn[] {
+  const id = String(requestId ?? '')
+  if (!id) return turns
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i]
+    const item = turn.items.find(
+      (it): it is Extract<TurnItem, { kind: 'ask_user' }> => it.kind === 'ask_user' && it.request_id === id,
+    )
+    if (item) {
+      item.answer = String(answer ?? '')
+      item.answered = true
+      turn.waitingUser = turn.items.some((it) => it.kind === 'ask_user' && !it.answered)
+      return turns
+    }
+  }
+  return turns
+}
+
 export function emptyTurn(index: number): Turn {
   return {
     id: nextId('turn'),
@@ -48,18 +67,37 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
       if (turn) {
         turn.endedAt = event.ts || new Date().toISOString()
         turn.durationMs = payload.duration_ms
+        turn.thinking = false
+        turn.waitingUser = false
+        // 回合已结束但提问没人回答（超时/中断）：收起面板，避免界面常驻"等待"假象
+        for (const item of turn.items) {
+          if (item.kind === 'ask_user' && !item.answered) {
+            item.answered = true
+            item.answer = item.answer || '（任务已结束，未收到回答）'
+          }
+        }
       }
       return turns
     }
 
     case 'llm_reasoning': {
       const turn = ensureTurn(turns)
+      // 按引擎轮次（Thinking-N 的 N）分组：同一轮的思考拼成一段，不同轮各自成段。
+      // 历史事件从第一天起就带 payload.turn，重放旧日志也能正确还原。
+      const loopTurn = payload.turn !== undefined ? Number(payload.turn) : turn.loopTurn
+      const turnNo = Number.isFinite(loopTurn as number) ? (loopTurn as number) : undefined
       const last = turn.items[turn.items.length - 1]
-      if (last && last.kind === 'reasoning') {
+      if (last && last.kind === 'reasoning' && last.turn === turnNo) {
         last.text += String(payload.text ?? '')
       } else {
-        turn.items.push({ kind: 'reasoning', text: String(payload.text ?? '') })
+        turn.items.push({
+          kind: 'reasoning',
+          text: String(payload.text ?? ''),
+          turn: turnNo,
+          step: Number(turnNo ?? 0) || undefined,
+        })
       }
+      if (turnNo !== undefined) turn.loopTurn = Number(turnNo)
       return turns
     }
 
@@ -91,7 +129,25 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
         call_id: String(payload.call_id ?? nextId('call')),
         tool: String(payload.tool ?? ''),
         params: payload.params ?? {},
+        step: Number(turn.loopTurn || 0) || undefined,
       })
+      return turns
+    }
+
+    case 'ask_user': {
+      const turn = ensureTurn(turns)
+      const requestId = String(payload.request_id ?? '')
+      if (requestId && turn.items.some((it) => it.kind === 'ask_user' && it.request_id === requestId)) {
+        return turns
+      }
+      turn.items.push({
+        kind: 'ask_user',
+        request_id: requestId,
+        question: String(payload.question ?? ''),
+        choices: Array.isArray(payload.choices) ? payload.choices.map((c: any) => String(c)) : [],
+        step: Number(turn.loopTurn || 0) || undefined,
+      })
+      turn.waitingUser = true
       return turns
     }
 
@@ -125,16 +181,38 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
       return turns
     }
 
+    case 'answer_ack': {
+      const requestId = String(payload.request_id ?? '')
+      if (!requestId) return turns
+      return applyAnswer(turns, requestId, String(payload.answer ?? ''))
+    }
+
     case 'done': {
       const turn = ensureTurn(turns)
       turn.doneMessage = String(payload.message ?? '')
       turn.doneSynthetic = Boolean(payload.synthetic)
+      turn.waitingUser = false
       return turns
     }
 
     case 'error': {
       const turn = ensureTurn(turns)
       turn.errors.push(String(payload.message ?? '执行异常'))
+      turn.waitingUser = false
+      return turns
+    }
+
+    case 'status': {
+      const turn = ensureTurn(turns)
+      const phase = String(payload.phase ?? '')
+      const label = String(payload.label ?? '')
+      if (phase === 'thinking_start' || phase === 'thinking_end') {
+        turn.thinking = phase === 'thinking_start'
+        const matched = /Thinking-(\d+)/.exec(label)
+        if (matched) {
+          turn.loopTurn = Number(matched[1])
+        }
+      }
       return turns
     }
 

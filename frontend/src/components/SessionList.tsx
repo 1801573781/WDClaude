@@ -1,4 +1,5 @@
-import { MessageSquare, PanelLeftClose, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { MessageSquare, PanelLeftClose, Plus, Settings, Trash2, User } from 'lucide-react'
 import type { ConnectionState } from '../api/ws'
 
 interface Props {
@@ -6,10 +7,13 @@ interface Props {
   currentId: string | null
   connection: ConnectionState
   width: number
+  username?: string
   onSelect: (id: string) => void
   onCreate: () => void
   onDelete: (id: string) => void
   onCollapse: () => void
+  onOpenSettings?: () => void
+  onLogout?: () => void
 }
 
 const CONNECTION_LABEL: Record<ConnectionState, string> = {
@@ -24,12 +28,28 @@ export default function SessionList({
   currentId,
   connection,
   width,
+  username = 'adm',
   onSelect,
   onCreate,
   onDelete,
   onCollapse,
+  onOpenSettings,
+  onLogout,
 }: Props) {
   const dotClass = connection === 'open' ? 'ok' : connection === 'polling' ? 'warn' : ''
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [menuOpen])
 
   return (
     <aside className="sidebar" style={{ width }} data-pane="sidebar">
@@ -82,8 +102,45 @@ export default function SessionList({
       </div>
 
       <div className="sidebar-footer">
-        <span className={`dot ${dotClass}`} />
-        {CONNECTION_LABEL[connection]}
+        <div className="sidebar-user" ref={menuRef}>
+          <button
+            className="user-trigger"
+            title={username}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <User size={14} />
+            <span className="user-name">{username}</span>
+          </button>
+          {menuOpen && (
+            <div className="user-menu">
+              <button
+                className="user-menu-item"
+                onClick={() => {
+                  setMenuOpen(false)
+                  onOpenSettings?.()
+                }}
+              >
+                <Settings size={13} />
+                配置
+              </button>
+              {onLogout && (
+                <button
+                  className="user-menu-item"
+                  onClick={() => {
+                    setMenuOpen(false)
+                    onLogout()
+                  }}
+                >
+                  退出登录
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <span className="sidebar-conn">
+          <span className={`dot ${dotClass}`} />
+          {CONNECTION_LABEL[connection]}
+        </span>
       </div>
     </aside>
   )

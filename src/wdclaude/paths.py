@@ -40,18 +40,34 @@ class PathResolver:
         """A1 包内 skills/ 内置技能。"""
         return self.pkg_root / 'skills'
 
-    # ── B：项目目录 = cwd ──
+    # ── B：项目目录 = cwd（可被 CLI 启动设置覆盖）──
     @property
     def b_root(self) -> Path:
-        """B 项目目录 = 启动时 cwd（唯一锚点，无覆盖参数）。
+        """B 项目目录（编码项目目录 code_project）：默认 = 启动时 cwd。
 
-        WDCLAUDE_SANDBOX_B 仅服务于自动化测试沙箱，普通用户无感知。
+        优先级：测试沙箱环境变量 > CLI 启动时设置的 code_project > cwd。
         """
         import os
         env = os.environ.get(ENV_SANDBOX_B)
         if env:
             return Path(env).expanduser().resolve()
+        override = getattr(_RUNTIME, "code_project", None)
+        if override:
+            return Path(override).expanduser().resolve()
         return Path.cwd()
+
+    @property
+    def code_project(self) -> Path:
+        """编码项目目录（与 b_root 同源）。"""
+        return self.b_root
+
+    @property
+    def workspace(self) -> Path:
+        """工作区目录：默认 = 编码项目目录（尚未单独设置 workspace 时）。"""
+        override = getattr(_RUNTIME, "workspace", None)
+        if override:
+            return Path(override).expanduser().resolve()
+        return self.b_root
 
     @property
     def data_root(self) -> Path:
@@ -245,6 +261,33 @@ class PathResolver:
         ]
         for d in dirs:
             d.mkdir(parents=True, exist_ok=True)
+
+
+class _RuntimeRoots:
+    """运行时根目录覆盖（CLI 启动设置 / 设置面板写入）。"""
+
+    code_project: str = ""
+    workspace: str = ""
+
+
+_RUNTIME = _RuntimeRoots()
+
+
+def set_code_project(path_str) -> str:
+    """设置编码项目目录（code_project），返回规范化路径。"""
+    _RUNTIME.code_project = str(path_str or "").strip()
+    return _RUNTIME.code_project
+
+
+def set_workspace(path_str) -> str:
+    """设置工作区目录（workspace），返回规范化路径。"""
+    _RUNTIME.workspace = str(path_str or "").strip()
+    return _RUNTIME.workspace
+
+
+def get_runtime_roots() -> dict:
+    """返回当前运行时根目录配置。"""
+    return {"code_project": _RUNTIME.code_project, "workspace": _RUNTIME.workspace}
 
 
 # 模块级单例，全局唯一

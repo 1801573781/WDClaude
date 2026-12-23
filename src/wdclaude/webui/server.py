@@ -29,6 +29,7 @@ from .routes import bugs as bugs_route
 from .routes import conversations as conversations_route
 from .routes import memory as memory_route
 from .routes import project as project_route
+from .routes import settings as settings_route
 from .routes import tests as tests_route
 from .routes import uploads as uploads_route
 from .routes import utils as utils_route
@@ -61,7 +62,19 @@ def create_app(
     app = FastAPI(title="WDClaude Web UI", version=__version__)
 
     # ===== 服务层装配 =====
+    # 默认项目根 = 启动目录（与 CLI「启动即项目」一致），并同步到引擎侧
+    # project_root_mgr。否则任何代码写入都会被判「越界」并弹出阻塞式确认，
+    # Web 端没人回答时只能干等 10 分钟超时后被当作拒绝。
     projects = ProjectService()
+    try:
+        from ..paths import paths as _paths
+        from ..utility.llm_api_msg import project_root_mgr
+
+        default_root = str(_paths.b_root)
+        projects.set_project_root(default_root)
+        project_root_mgr.set_project_root(default_root)
+    except Exception:  # noqa: BLE001 - 默认根设置失败不阻断服务启动
+        pass
     artifacts = ArtifactService(projects)
     commands = CommandService(projects, artifacts)
     sessions = SessionManager()
@@ -85,10 +98,38 @@ def create_app(
         allow_headers=["*"],
     )
 
+    # ===== 目录配置就绪拦截（需求 6：未设置 code_project/workspace 不能做任何事）=====
+    _SETTINGS_WHITELIST = ("/api/auth", "/api/settings", "/api/health")
+
+    @app.middleware("http")
+    async def _settings_guard(request, call_next):  # noqa: ANN001
+        path = request.url.path or ""
+        if path.startswith("/api") and not path.startswith(_SETTINGS_WHITELIST):
+            auth_mgr = deps_container.auth
+            if auth_mgr is not None:
+                headers = dict(request.headers)
+                cookies = dict(request.cookies or {})
+                token = auth_mgr.extract_token(headers, cookies)
+                if token and auth_mgr.is_valid(token):
+                    username = auth_mgr.username_of(token)
+                    from ..utility.dir_settings import settings_store
+
+                    if not settings_store.is_ready(username):
+                        return JSONResponse(
+                            status_code=403,
+                            content={
+                                "code": "SETTINGS_REQUIRED",
+                                "message": "请先在「配置」中设置编码项目目录（code_project）与工作区（workspace）",
+                                "detail": "",
+                            },
+                        )
+        return await call_next(request)
+
     # ===== 路由注册 =====
     app.include_router(auth_route.router)
     app.include_router(conversations_route.router)
     app.include_router(project_route.router)
+    app.include_router(settings_route.router)
     app.include_router(artifacts_route.router)
     app.include_router(memory_route.router)
     app.include_router(bugs_route.router)

@@ -24,6 +24,169 @@
   box-sizing: border-box;
 }
 
+/* ---------- 侧边栏用户名与菜单 ---------- */
+
+.sidebar-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-user {
+  position: relative;
+}
+
+.user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  color: var(--text-soft);
+  max-width: 150px;
+}
+
+.user-trigger:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.user-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.user-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 140px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  padding: 6px;
+  z-index: 40;
+}
+
+.user-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--text);
+  text-align: left;
+}
+
+.user-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.sidebar-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* ---------- 配置弹窗 ---------- */
+
+.settings-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 24, 40, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+}
+
+.settings-card {
+  width: min(520px, 92vw);
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-soft);
+  font-weight: 600;
+}
+
+.settings-body {
+  padding: 16px 18px 18px;
+}
+
+.settings-label {
+  display: block;
+  font-size: 13px;
+  color: var(--text-soft);
+  margin: 10px 0 6px;
+}
+
+.settings-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  color: var(--text);
+  background: #fff;
+}
+
+.settings-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.settings-row .danger {
+  color: var(--err);
+  border-color: var(--border);
+}
+
+.settings-row .danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.settings-warning {
+  margin: 8px 0 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff7ed;
+  color: var(--warn);
+  font-size: 13px;
+}
+
 html,
 body,
 #root {
@@ -964,6 +1127,157 @@ textarea:focus {
 
 .tool-stack {
   margin-top: 4px;
+}
+
+/* ---------- 分步折叠（一个用户回合内的多次引擎轮次） ---------- */
+
+.step-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.step-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.step-row {
+  display: flex;
+}
+
+.step-head {
+  width: 100%;
+  justify-content: flex-start;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 13px;
+  gap: 6px;
+}
+
+.step-summary {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-left: auto;
+}
+
+.step-body {
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.step-live {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding-left: 12px;
+}
+
+.turn-summary-line {
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 4px 0;
+}
+
+.thinking-line.waiting-user {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+/* ---------- 交互提问面板（AskUserQuestion） ---------- */
+
+.ask-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.ask-panel {
+  border: 1px solid #c7d2fe;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: #f5f7ff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ask-panel.answered {
+  border-color: var(--border);
+  background: var(--bg-soft);
+}
+
+.ask-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.ask-panel.answered .ask-head {
+  color: var(--text-soft);
+}
+
+.ask-question {
+  font-size: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+.ask-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ask-choice {
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid #c7d2fe;
+  background: #fff;
+  color: var(--accent-ink);
+}
+
+.ask-choice:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.ask-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ask-input-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.ask-submit {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+
+.ask-answer {
+  font-size: 13px;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  white-space: pre-wrap;
 }
 
 .error-banner {

@@ -8,9 +8,18 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from ...utility.dir_settings import DEFAULT_USERNAME, settings_store
 from . import deps
 
-__all__ = ["error", "require_auth", "current_token", "run_sync", "ok"]
+__all__ = [
+    "error",
+    "require_auth",
+    "current_token",
+    "current_username",
+    "require_settings",
+    "run_sync",
+    "ok",
+]
 
 
 def ok(data: Any = None, **extra: Any) -> Dict[str, Any]:
@@ -51,6 +60,31 @@ def require_auth(request: Request) -> Optional[JSONResponse]:
     if token and auth.is_valid(token):
         return None
     return error("UNAUTHORIZED", "未登录或登录已过期", status=401)
+
+
+def current_username(request: Request) -> str:
+    """当前请求对应的用户名（未登录/无认证时返回默认 adm）。"""
+
+    auth = deps.auth
+    if auth is None:
+        return DEFAULT_USERNAME
+    return auth.username_of(current_token(request))
+
+
+def require_settings(request: Request) -> Optional[JSONResponse]:
+    """校验登录 + 目录配置就绪（未设置 code_project/workspace 则不允许做任何事）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    username = current_username(request)
+    if not settings_store.is_ready(username):
+        return error(
+            "SETTINGS_REQUIRED",
+            "请先在「配置」中设置编码项目目录（code_project）与工作区（workspace）",
+            status=403,
+        )
+    return None
 
 
 async def run_sync(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

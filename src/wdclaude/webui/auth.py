@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from ..utility.dir_settings import DEFAULT_USERNAME
 from .storage import repo_root
 
 __all__ = ["AuthManager", "get_auth"]
@@ -53,6 +54,7 @@ class AuthManager:
         self._salt = ""
         self._password_hash = ""
         self._tokens: Dict[str, Dict[str, Any]] = {}
+        self._usernames: Dict[str, str] = {}
         self._lock = threading.Lock()
         self._plain_password: Optional[str] = None  # 仅首次生成时短暂保留（用于打印提示）
         # 先在进程外恢复已签发的 Token，再确定口令来源：
@@ -158,11 +160,14 @@ class AuthManager:
                 continue
             restored[str(token)] = {
                 "token": str(token),
+                "username": str(record.get("username") or DEFAULT_USERNAME),
                 "issued_at": float(record.get("issued_at") or now),
                 "expires_at": expires_at,
             }
         if restored:
             self._tokens.update(restored)
+            for tok, rec in restored.items():
+                self._usernames[tok] = str(rec.get("username") or DEFAULT_USERNAME)
 
     def _save_tokens(self) -> None:
         """把 Token 表原子写入磁盘（仅存 Token 与时间戳，不落口令）。"""
@@ -185,6 +190,7 @@ class AuthManager:
 
         with self._lock:
             self._tokens.clear()
+            self._usernames.clear()
             self._save_tokens()
 
     # ---------- 首次生成口令提示 ----------
@@ -204,22 +210,43 @@ class AuthManager:
         digest = _hash_password(password, self._salt)
         return hmac.compare_digest(digest, self._password_hash)
 
-    def login(self, password: str) -> Optional[Dict[str, Any]]:
-        """校验口令并签发 Token；失败返回 None。"""
+    def login(self, password: str, username: str = DEFAULT_USERNAME) -> Optional[Dict[str, Any]]:
+        """校验口令并签发 Token；失败返回 None。
+
+        username 默认 adm（与既有口令配套的默认账号）。
+        """
 
         if not self.verify_password(password):
             return None
+        name = str(username or "").strip() or DEFAULT_USERNAME
         token = secrets.token_urlsafe(24)
         now = time.time()
-        record = {"token": token, "issued_at": now, "expires_at": now + self._token_ttl}
+        record = {
+            "token": token,
+            "username": name,
+            "issued_at": now,
+            "expires_at": now + self._token_ttl,
+        }
         with self._lock:
             self._tokens[token] = record
+            self._usernames[token] = name
             self._save_tokens()
         return record
+
+    def username_of(self, token: Optional[str]) -> str:
+        """返回 Token 对应的用户名（无效时返回默认用户名）。"""
+
+        if not token:
+            return DEFAULT_USERNAME
+        record = self._tokens.get(token)
+        if record is not None:
+            return str(record.get("username") or DEFAULT_USERNAME)
+        return self._usernames.get(token) or DEFAULT_USERNAME
 
     def logout(self, token: str) -> None:
         with self._lock:
             if self._tokens.pop(token, None) is not None:
+                self._usernames.pop(token, None)
                 self._save_tokens()
 
     def is_valid(self, token: Optional[str]) -> bool:
