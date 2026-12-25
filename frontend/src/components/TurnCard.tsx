@@ -87,7 +87,15 @@ export default function TurnCard({ turn }: { turn: Turn }) {
   // 注意：归约器对 turn.items 是原地 push（可变更新），数组引用不变，
   // 若用 useMemo([turn.items]) 会一直命中缓存、新条目永远不显示。
   // 这里每轮直接重算（线性开销，可忽略）。
-  const groups = groupSteps(turn.items)
+  // 噪声 info（Thinking-N 开始/结束时间、执行 N 个工具）在 renderItem 中会被过滤掉。
+  // 归约器给 info 条目不写 step，回合开头这类噪声先于第一个 step 组到达，
+  // groupSteps 会为它单独建一个「开头的说明」组，组内条目全被过滤 -> 空卡片。
+  // 因此分组前剔除这些噪声，并去掉没有任何可渲染条目的组（仅含 ask_user 的组，
+  // 其回答面板在步骤列表下方单独渲染）。
+  const visibleItems = turn.items.filter(
+    (item) => !(item.kind === 'info' && NOISE_INFO_RE.test(item.text)) && item.kind !== 'ask_user',
+  )
+  const groups = groupSteps(visibleItems)
   const lastKey = groups.length > 0 ? groups[groups.length - 1].key : ''
   // 回合结束后默认展开「最后一个含正文回复的步骤」，否则收完所有步骤后看不到最终回答
   let answerKey = lastKey

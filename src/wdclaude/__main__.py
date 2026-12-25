@@ -77,18 +77,28 @@ def _ask_startup_dirs() -> None:
     except Exception:  # noqa: BLE001
         return
 
-    default_code = str(paths.b_root)
+    # 上次保存的配置作为默认值（用户直接回车即沿用），避免每次重新敲路径
+    saved = {}
+    try:
+        from wdclaude.utility.dir_settings import DEFAULT_USERNAME, settings_store
+
+        saved = settings_store.get(DEFAULT_USERNAME) or {}
+    except Exception:  # noqa: BLE001
+        saved = {}
+
+    default_code = saved.get("code_project") or str(paths.b_root)
     try:
         code_in = input(f"请输入编码项目目录（code_project，默认 {default_code}）：").strip()
     except EOFError:
         code_in = ""
     code_project = code_in or default_code
 
+    default_ws = saved.get("workspace") or code_project
     try:
-        ws_in = input(f"请输入工作区目录（workspace，默认 {code_project}）：").strip()
+        ws_in = input(f"请输入工作区目录（workspace，默认 {default_ws}）：").strip()
     except EOFError:
         ws_in = ""
-    workspace = ws_in or code_project
+    workspace = ws_in or default_ws
 
     set_code_project(code_project)
     set_workspace(workspace)
@@ -96,6 +106,14 @@ def _ask_startup_dirs() -> None:
         from wdclaude.utility.llm_api_msg import project_root_mgr
 
         project_root_mgr.set_project_root(code_project)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from wdclaude.utility.dir_settings import DEFAULT_USERNAME, settings_store
+
+        settings_store.save(
+            DEFAULT_USERNAME, code_project=code_project, workspace=workspace
+        )
     except Exception:  # noqa: BLE001
         pass
     print(f"[WDClaude] 编码项目目录: {code_project}")

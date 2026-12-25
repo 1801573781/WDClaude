@@ -5,7 +5,7 @@ description: 生图生视频技能。调用 MiniMax 模型实际生成图片或�
 
 # Skill: media_gen（生图生视频）
 
-本助手已接入 MiniMax 生图 / 生视频模型，可以**真正产出生图片与视频文件**（落到 `.wdclaude/tmp_output/`）。
+本助手已接入 MiniMax 生图 / 生视频模型，可以**真正产出生图片与视频文件**（落到 `${workspace_output}/`）。
 
 ## 能力与工具
 

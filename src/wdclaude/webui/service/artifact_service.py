@@ -57,6 +57,18 @@ class ArtifactService:
                 "content": "",
                 "truncated": False,
             }
+        if suffix in {".pptx", ".ppt", ".docx", ".doc", ".pdf"}:
+            # Office / PDF 是二进制文档，按文本读会得到乱码，这里只返回元信息，
+            # 前端提示「该类型暂不支持预览，请下载查看」。
+            return {
+                "path": str(target).replace("\\", "/"),
+                "name": target.name,
+                "kind": "document",
+                "size": self._size(target),
+                "content": "",
+                "truncated": False,
+                "note": "该类型不支持在页面内预览，请点击「打开」或下载查看",
+            }
         file_data = self.projects.read_file(str(target))
         file_data.update({"name": target.name})
         return file_data

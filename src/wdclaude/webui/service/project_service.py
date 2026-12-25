@@ -41,6 +41,8 @@ class ProjectService:
     def __init__(self, project_root: Optional[str] = None) -> None:
         self._project_root = Path(project_root) if project_root else repo_root()
         self._allowed: List[Path] = []
+        # 运行时额外加入的根（如 workspace），_load_allowed_roots 重置后需重新并入
+        self._extra_roots: List[Path] = []
         self._load_allowed_roots()
 
     # ---------- 根目录 ----------
@@ -71,6 +73,9 @@ class ProjectService:
                 resolved.append(r.resolve())
             except Exception:  # noqa: BLE001
                 continue
+        for extra in self._extra_roots:
+            if extra not in resolved:
+                resolved.append(extra)
         self._allowed = resolved
 
     @property
@@ -87,6 +92,15 @@ class ProjectService:
         self._load_allowed_roots()
         return {"ok": True, "project_root": str(self._project_root)}
 
+    def set_extra_root(self, path: str) -> Dict[str, Any]:
+        """替换运行时额外根（workspace）：清空旧的，再设置新的（空串表示清空）。"""
+
+        self._extra_roots = []
+        if not str(path or "").strip():
+            self._load_allowed_roots()
+            return {"ok": True, "path": ""}
+        return self.add_root(path)
+
     def add_root(self, path: str) -> Dict[str, Any]:
         """把第二个目录（workspace）加入允许访问的根（需目录存在）。"""
 
@@ -96,6 +110,8 @@ class ProjectService:
         resolved = target.resolve()
         if resolved not in self._allowed:
             self._allowed.append(resolved)
+        if resolved not in self._extra_roots:
+            self._extra_roots.append(resolved)
         return {"ok": True, "path": str(resolved)}
 
     # ---------- 沙箱校验 ----------

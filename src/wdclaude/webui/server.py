@@ -81,6 +81,20 @@ def create_app(
     auth = get_auth(password=password)
 
     init_deps(sessions, commands, projects, artifacts, auth)
+
+    # 应用已保存的目录配置（users.json）：否则重启后运行时根目录仍是启动目录，
+    # 「编码项目目录 / 工作区」要等到用户在设置里再点一次保存才生效。
+    # 必须放在 init_deps 之后：_apply_dirs 会同步到 deps.projects。
+    try:
+        from ..utility.dir_settings import DEFAULT_USERNAME, settings_store
+
+        saved = settings_store.get(DEFAULT_USERNAME)
+        if saved.get("code_project") or saved.get("workspace"):
+            from .routes.settings import _apply_dirs
+
+            _apply_dirs(saved.get("code_project", ""), saved.get("workspace", ""))
+    except Exception:  # noqa: BLE001
+        pass
     from .routes import deps as deps_container
 
     deps_container.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

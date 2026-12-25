@@ -12,9 +12,9 @@ description: 制作PPT技能。用 python-pptx 生成可编辑的演示文稿，
 说明页数与主题。
 
 ### 第 2 步：生成 pptx
-- 脚本写入 `D:/AI/WDClaude/.wdclaude/tmp_output/make_ppt_<name>.py`
+- 脚本写入 `${workspace_output}/make_ppt_<name>.py`
 - 使用 `python-pptx`（缺失时先 `pip install python-pptx`）
-- 输出文件：`D:/AI/WDClaude/.wdclaude/tmp_output/<name>.pptx`
+- 输出文件：`${workspace_output}/<name>.pptx`
 - 用 `<bash>` 运行脚本，报告生成的绝对路径
 
 ### 第 3 步：版式规则

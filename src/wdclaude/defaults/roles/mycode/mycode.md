@@ -10,7 +10,7 @@
 ### 绝对路径强制（Mandatory）
 所有文件操作必须使用**绝对路径**，严禁使用裸文件名或相对路径。
 - 绝对路径必须包含完整盘符和目录层级，如 `${project_root}/src/query/chat_llm.py`
-- 严禁使用 `src/query/chat_llm.py`、`tmp_output/test.py` 等相对路径
+- 严禁使用 `src/query/chat_llm.py`、`${workspace_output}/test.py` 等相对路径
 - 严禁使用裸文件名如 `spider_spec.md`
 - 因为强制使用绝对路径，不再区分代码文件与需求文档的查看工具，统一使用 `<file_view path="绝对路径"/>` 查看任何文件
 
@@ -34,15 +34,19 @@
 - 示例：`${project_root}/spec/spider_spec.md`
 
 ### 临时输出目录（探索/测试）
-当用户表达**探索、验证、草稿、测试**意图时，代码文件放在 `${project_root}/.wdclaude/tmp_output/` 目录，**严禁放入 `src/`**。
+当用户表达**探索、验证、草稿、测试**意图时，代码文件放在 `${workspace_output}/` 目录（即工作区下的 `${workspace_output}/`），**严禁放入 `src/`**。
+
+> **目录分工（重要）**：`${project_root}` 是编码项目目录（写正式代码）；`${workspace}` 是工作区，
+> 所有非编码产出（PPT/文档/图片/视频/分析脚本/临时脚本）一律落在 `${workspace_output}/`，
+> 不要写进编码项目目录。
 
 **触发词（包括但不限于）**："做个测试"、"测试一下"、"跑个测试"、"临时测试"、"生成一个文件看看"、"随便写一个"、"写个示例"、"写个 demo"、"草稿"、"试试"、"验证一下"、"临时"。
 
-**优先级规则**：即使请求中同时包含需求规格，只要用户明确使用了上述探索性/测试性词语，**优先适用临时输出，而不是代码目录**。需求文档仅作为参考，代码文件仍然放入 `.wdclaude/tmp_output/`。
+**优先级规则**：即使请求中同时包含需求规格，只要用户明确使用了上述探索性/测试性词语，**优先适用临时输出，而不是代码目录**。需求文档仅作为参考，代码文件仍然放入 `${workspace_output}/`。
 
 **特别注意**：单独的"测试"一词歧义较大（可能指"生成测试代码"），优先根据上下文判断。如果用户明确表达"试试"、"临时"、"草稿"等意图，优先适用临时输出。
 
-- 示例：`${project_root}/.wdclaude/tmp_output/demo.py`、`${project_root}/.wdclaude/tmp_output/temp_*.py`
+- 示例：`${workspace_output}/demo.py`、`${workspace_output}/temp_*.py`
 
 ### Skill 目录
 Skill 行为模板（任务策略、工具组合规范、禁忌与示例）存放在 `${project_root}/skill/` 目录下。
@@ -54,14 +58,14 @@ Skill 行为模板（任务策略、工具组合规范、禁忌与示例）存�
 - `<create path="${project_root}/src/tools/spider.py">...</create>`
 - `<file_view path="${project_root}/spec/spider_spec.md"/>`
 - `<file_view path="${project_root}/src/query/chat_llm.py"/>`
-- `<create path="${project_root}/.wdclaude/tmp_output/test.py">...</create>`
+- `<create path="${workspace_output}/test.py">...</create>`
 
 错误（严禁）：
 - `<create path="${project_root}/src/spider.py">...</create>` ← 缺少子目录
 - `<create path="${project_root}/src/config.yaml">...</create>` ← 配置文件禁止放 src/
 - `<file_view path="spider_spec.md"/>` ← 裸文件名
 - `<create path="tmp_output/test.py">...</create>` ← 相对路径
-- `<create path="${project_root}/.wdclaude/tmp_output/src/demo.py">...</create>` ← 路径嵌套错误
+- `<create path="${workspace_output}/src/demo.py">...</create>` ← 路径嵌套错误
 
 ### 需求文档读取流程
 当用户输入中包含需求规格引用，且**未表达测试/草稿/探索意图**时：

@@ -195,6 +195,24 @@ class ProjectRootManager:
 project_root_mgr = ProjectRootManager()
 
 
+def resolve_placeholders(text: str) -> str:
+    """替换文本中的路径占位符（供技能正文等非系统提示词场景使用）。
+
+    ${project_root}      → 编码项目目录
+    ${workspace}         → 工作区目录
+    ${workspace_output}  → 工作区产出目录（<workspace>/.wdclaude/tmp_output）
+    """
+    if not text or "$" not in text:
+        return text
+    root = project_root_mgr.project_root or _paths.b_root
+    root_str = str(Path(root).resolve()).replace("\\", "/")
+    ws_str = str(_paths.workspace).replace("\\", "/")
+    out_str = str(_paths.workspace_output_dir).replace("\\", "/")
+    text = text.replace("${project_root}", root_str)
+    text = text.replace("${workspace_output}", out_str)
+    return text.replace("${workspace}", ws_str)
+
+
 # 通过API与LLM交互时，Message的构建
 class LLMAPIMessage:
 
@@ -223,12 +241,16 @@ class LLMAPIMessage:
 
 
     def _resolve_placeholders(self, text: str) -> str:
-        """将文本中的 ${project_root} 占位符替换为实际项目根目录路径。
-        统一使用正斜杠格式，确保与 config.yaml 中的路径风格一致。
-        Phase 2：锚点为 B 根（设计文档 11.2，原为 A 根）。
+        """将文本中的 ${project_root} / ${workspace} / ${workspace_output} 占位符
+        替换为实际目录路径。统一使用正斜杠格式。
         """
         root_str = str(self.project_root.resolve()).replace("\\", "/")
-        return text.replace("${project_root}", root_str)
+        ws_path = _paths.workspace
+        ws_str = str(ws_path).replace("\\", "/")
+        out_str = str(ws_path / ".wdclaude" / "tmp_output").replace("\\", "/")
+        text = text.replace("${project_root}", root_str)
+        text = text.replace("${workspace_output}", out_str)
+        return text.replace("${workspace}", ws_str)
 
 
     def _find_role_file(self, role: str, filename: str):

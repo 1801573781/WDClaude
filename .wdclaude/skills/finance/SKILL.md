@@ -15,7 +15,7 @@ description: 金融服务技能。财务指标计算、财报解读、估值测�
 缺省值写明来源，否则标注为"假设"。
 
 ### 第 2 步：用 Python 计算
-把公式实现为脚本 `D:/AI/WDClaude/.wdclaude/tmp_output/finance_<name>.py`，
+把公式实现为脚本 `${workspace_output}/finance_<name>.py`，
 用 `<bash>` 运行并打印中间结果。
 复利、NPV、IRR、ROI、毛利率、周转率等一律走脚本，不口算。
 

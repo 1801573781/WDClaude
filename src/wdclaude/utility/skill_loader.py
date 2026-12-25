@@ -109,11 +109,33 @@ class SkillLoader:
             body = re.sub(
                 r'^---\s*\n.*?\n---\s*\n', '', content, count=1, flags=re.DOTALL
             )
-            self._full_content_cache[skill_name] = body.strip()
+            body = self._resolve_placeholders(body.strip())
+            self._full_content_cache[skill_name] = body
         except Exception:
             self._full_content_cache[skill_name] = None
 
         return self._full_content_cache[skill_name]
+
+
+    @staticmethod
+    def _resolve_placeholders(text: str) -> str:
+        """把技能正文中的路径占位符替换为实际目录（与系统提示词同一套占位符）。
+
+        ${project_root}      → 编码项目目录
+        ${workspace}         → 工作区目录
+        ${workspace_output}  → 工作区产出目录（<workspace>/.wdclaude/tmp_output）
+
+        注入发生在每次技能激活时，因此设置里修改 workspace 后立即生效，
+        无需重启或重新扫描技能。
+        """
+        if not text or "$" not in text:
+            return text
+        try:
+            from wdclaude.utility.llm_api_msg import resolve_placeholders
+
+            return resolve_placeholders(text)
+        except Exception:
+            return text
 
 
     # ========== L3: 脚本/模板内容按需加载 ==========

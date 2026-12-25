@@ -16,11 +16,11 @@ description: 数据分析技能。读取 CSV、Excel、JSON 数据并做清洗�
 - 用户未给数据时先明确要文件路径或字段结构，不要凭空编造
 
 ### 第 2 步：用 Python 计算（必须）
-把脚本写到 `D:/AI/WDClaude/.wdclaude/tmp_output/analyze_<name>.py`，再用 `<bash>` 运行，
+把脚本写到 `${workspace_output}/analyze_<name>.py`，再用 `<bash>` 运行，
 禁止口算与猜测。脚本内显式打印：
 - 行数、列名、缺失值统计、异常值处理方式
 - 分组聚合结果、同比 / 环比、占比
-图表用 matplotlib 保存 PNG 到 `D:/AI/WDClaude/.wdclaude/tmp_output/`；
+图表用 matplotlib 保存 PNG 到 `${workspace_output}/`；
 中文字体设置 `plt.rcParams['font.sans-serif'] = ['Microsoft YaHei']`，避免方块字。
 
 ### 第 3 步：输出报告

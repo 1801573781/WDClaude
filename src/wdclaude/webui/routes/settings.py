@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, Request
@@ -26,12 +27,12 @@ def _apply_dirs(code_project: str, workspace: str) -> None:
     """把目录配置同步到引擎与项目服务（失败不阻断保存）。"""
 
     try:
-        from ...paths import set_code_project, set_workspace
+        from ...paths import set_code_project, set_workspace  # noqa: F401
 
-        if code_project:
-            set_code_project(code_project)
-        if workspace:
-            set_workspace(workspace)
+        # 空串也要写入：用户删除配置后运行时根必须回到默认（启动目录），
+        # 否则旧的 code_project/workspace 会继续生效，界面显示已清空但实际没变。
+        set_code_project(code_project)
+        set_workspace(workspace)
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -47,8 +48,7 @@ def _apply_dirs(code_project: str, workspace: str) -> None:
         if deps.projects is not None:
             if code_project:
                 deps.projects.set_project_root(code_project)
-            if workspace:
-                deps.projects.add_root(workspace)
+            deps.projects.set_extra_root(workspace)
     except Exception:  # noqa: BLE001
         pass
 
@@ -130,6 +130,9 @@ async def save_settings(request: Request) -> Any:
         workspace = str(workspace).strip()
     if code_project == "" and workspace == "":
         return error("EMPTY_SETTINGS", "请至少填写一个目录", status=400)
+    for label, value in (("编码项目目录", code_project), ("工作区目录", workspace)):
+        if value and not Path(value).expanduser().is_dir():
+            return error("DIR_NOT_FOUND", f"{label}不存在：{value}", status=400)
     conf = settings_store.save(username, code_project=code_project, workspace=workspace)
     await run_sync(_apply_dirs, conf.get("code_project", ""), conf.get("workspace", ""))
     conf["settings_ready"] = bool(conf["code_project"] and conf["workspace"])
@@ -145,5 +148,6 @@ async def delete_settings(request: Request, field: str = "") -> Any:
         return deny
     username = current_username(request)
     conf = settings_store.remove(username, field=field)
+    await run_sync(_apply_dirs, conf.get("code_project", ""), conf.get("workspace", ""))
     conf["settings_ready"] = bool(conf["code_project"] and conf["workspace"])
     return ok(conf)

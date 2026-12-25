@@ -36,6 +36,16 @@ async def login(request: Request) -> Any:
     if record is None:
         return error("INVALID_PASSWORD", "口令不正确", status=401)
 
+    # 该用户已保存的目录配置立即生效（登录即切到自己的 code_project / workspace）
+    try:
+        from ...utility.dir_settings import settings_store
+        from .settings import _apply_dirs
+
+        conf = settings_store.get(username)
+        _apply_dirs(conf.get("code_project", ""), conf.get("workspace", ""))
+    except Exception:  # noqa: BLE001 - 同步失败不阻断登录
+        pass
+
     response = JSONResponse(
         content={
             "ok": True,

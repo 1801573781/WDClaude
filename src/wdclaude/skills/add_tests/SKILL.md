@@ -19,29 +19,29 @@ description: 为 Python 函数/模块生成 pytest 单元测试。触发词：�
 - “覆盖率”、“coverage”、“uncovered”
 
 ## 3. 路径规范（来自 MyClaude.md）
-- **正式源码根目录**：`D:/AI/MyClaude/src/`
-- **临时/探索性代码**：`D:/AI/WDClaude/.wdclaude/tmp_output/`（优先适用规则见 MyClaude.md）
-- **需求文档根目录**：`D:/AI/MyClaude/spec/`
+- **正式源码根目录**：`${project_root}/src/`
+- **临时/探索性代码**：`${workspace_output}/`（优先适用规则见 MyClaude.md）
+- **需求文档根目录**：`${project_root}/spec/`
 - **所有文件操作必须使用绝对路径**，严禁相对路径或裸文件名。
 
 ## 4. 执行流程（分7轮，严禁跳过任何步骤）
 
 ### 第 1 轮：定位目标文件
 - 如果用户只提供了文件名（例如 `math.py`），首先调用：
-  <file_view path="D:/AI/MyClaude/src/"/>
+  <file_view path="${project_root}/src/"/>
 
 ### 第 2 轮：查看目标源码（必须，严禁编码）
 - 调用 `file_view` 读取被测文件的完整内容：
-  <file_view path="D:/AI/MyClaude/src/{子目录}/{目标文件名}.py"/>
+  <file_view path="${project_root}/src/{子目录}/{目标文件名}.py"/>
 
 ### 第 3 轮：检查是否已有测试文件
 - 查看同级目录：
-  <file_view path="D:/AI/MyClaude/src/{子目录}/"/>
+  <file_view path="${project_root}/src/{子目录}/"/>
 
 ### 第 4 轮：生成测试文件（使用 `<create>`）
-- 测试文件路径：`D:/AI/MyClaude/src/{子目录}/test_{目标文件名}.py`
+- 测试文件路径：`${project_root}/src/{子目录}/test_{目标文件名}.py`
 - 内容模板（示例，必须根据实际函数适配）：
-  <create path="D:/AI/MyClaude/src/{子目录}/test_{目标文件名}.py">
+  <create path="${project_root}/src/{子目录}/test_{目标文件名}.py">
 import pytest
 from {模块名} import {函数名或类名}
 
@@ -63,7 +63,7 @@ def test_{函数名}_type_error():
 
 ### 第 5 轮：运行测试
 - 执行命令：
-  <bash>python -m pytest D:/AI/MyClaude/src/{子目录}/test_{目标文件名}.py -v</bash>
+  <bash>python -m pytest ${project_root}/src/{子目录}/test_{目标文件名}.py -v</bash>
 
 ### 第 6 轮：分析测试结果并修正
 根据 `pytest` 输出，采取不同行动（**严禁直接 `<done>`**）：
@@ -108,22 +108,22 @@ def test_{函数名}_type_error():
 加测试：multiply_by_2
 
 **第 1 轮：**
-<file_view path="D:/AI/MyClaude/src/"/>
+<file_view path="${project_root}/src/"/>
 
 **系统返回目录结构，发现 `utils/math.py`**
 
 **第 2 轮：**
-<file_view path="D:/AI/MyClaude/src/utils/math.py"/>
+<file_view path="${project_root}/src/utils/math.py"/>
 
 **系统返回源码（包含 `def multiply_by_2(x): return x * 2`）**
 
 **第 3 轮：**
-<file_view path="D:/AI/MyClaude/src/utils/"/>
+<file_view path="${project_root}/src/utils/"/>
 
 **系统返回（无测试文件）**
 
 **第 4 轮：**
-<create path="D:/AI/MyClaude/src/utils/test_math.py">
+<create path="${project_root}/src/utils/test_math.py">
 import pytest
 from math import multiply_by_2
 
@@ -140,7 +140,7 @@ def test_multiply_by_2_negative():
 **系统返回“已创建...”**
 
 **第 5 轮：**
-<bash>python -m pytest D:/AI/MyClaude/src/utils/test_math.py -v</bash>
+<bash>python -m pytest ${project_root}/src/utils/test_math.py -v</bash>
 
 **系统返回 `3 passed`**
 

@@ -25,7 +25,7 @@ description: 创作文档技能。撰写文章、报告、邮件、周报、会�
 - 会议纪要：议题 / 结论 / 待办（负责人 + 截止）/ 未决问题
 
 ### 第 4 步：落盘（用户要求保存时）
-用 `<create>` 写入 `D:/AI/WDClaude/.wdclaude/tmp_output/<slug>.md`
+用 `<create>` 写入 `${workspace_output}/<slug>.md`
 （用户指定路径时以用户为准）。
 
 ## 交付物

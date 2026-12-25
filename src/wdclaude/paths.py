@@ -116,8 +116,24 @@ class PathResolver:
 
     # ── .wdclaude 下各数据目录 ──
     @property
+    def workspace_output_dir(self) -> Path:
+        """工作区产出目录 <workspace>/.wdclaude/tmp_output。
+
+        非编码产出（PPT/文档/图片/视频/分析脚本等）统一落在工作区内，
+        不再污染编码项目目录。
+        """
+        return self.workspace / '.wdclaude' / 'tmp_output'
+
+    @property
     def code_output_dir(self) -> Path:
-        """临时代码输出目录 B/.wdclaude/tmp_output（探索/测试/草稿代码）。"""
+        """临时输出目录（探索/测试/草稿）。
+
+        已显式设置 workspace 时锚定工作区（<workspace>/.wdclaude/tmp_output），
+        未设置时回退到编码项目目录（B/.wdclaude/tmp_output）。
+        """
+        override = getattr(_RUNTIME, "workspace", None)
+        if override:
+            return self.workspace_output_dir
         return self.data_root / 'tmp_output'
 
     @property
@@ -209,6 +225,8 @@ class PathResolver:
             'b_tree_cache': self.b_tree_cache,
             'b_wdclaude_md': self.b_wdclaude_md,
             'code_output_dir': self.code_output_dir,
+            'workspace': self.workspace,
+            'workspace_output_dir': self.workspace_output_dir,
             'logs_dir': self.logs_dir,
             'sessions_dir': self.sessions_dir,
             'memory_root': self.memory_root,

@@ -317,7 +317,7 @@ def hello():
 14. `<image_generate prompt="画面描述" aspect_ratio="16:9" area="2K" n="1" output_path="可选绝对路径"/>` — 文生图工具（MiniMax 图片模型，同步返回并落盘）。
     - prompt（必填）：画面描述，尽量包含主体、场景、光线、风格、构图
     - 可选：aspect_ratio（如 16:9 / 3:4 / 1:1 / auto）、area（1K / 2K / 4K）、size（宽x高，与 aspect_ratio/area 二选一，不要混用）
-    - 可选：n（1~10，默认 1）、output_format（png / jpeg / webp）、output_path（不填默认 B/.wdclaude/tmp_output/）
+    - 可选：n（1~10，默认 1）、output_format（png / jpeg / webp）、output_path（不填默认工作区产出目录 `${workspace_output}/`）
     - 用户说"画一张图 / 生图 / 海报 / 配图 / 封面"等，直接调用本工具产出图片文件，不要声称"没有内置生图模型"
 
 15. `<video_generate prompt="视频描述" duration="6" resolution="768P" ratio="16:9"/>` — 文生视频 / 图生视频工具（MiniMax 视频模型，异步任务，工具内部自动轮询并下载 mp4 落盘，耗时约 1~5 分钟）。

@@ -1469,6 +1469,28 @@ def _user_always_allow_outside_root(answer_text: str) -> bool:
     return False
 
 
+def _is_in_workspace(path_str: str) -> bool:
+    """判断路径是否位于已设置的工作区（workspace）目录之下。
+
+    工作区是与编码项目目录（project_root）并列的合法产出目录，
+    其内的写入/删除操作直接放行，无需用户确认。
+    未设置 workspace 时返回 False（保守判定）。
+    """
+    from wdclaude.paths import paths as _paths
+
+    raw = str(path_str or "").strip()
+    if not raw:
+        return False
+    try:
+        ws = _paths.workspace
+        target = Path(raw)
+        if not target.is_absolute():
+            target = ws / target
+        return target.resolve().is_relative_to(ws.resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _confirm_outside_root(action_desc: str, target_desc: str, allow_path: str = "") -> tuple[bool, str]:
     """路径不在 project_root 之下时，弹出 AskUserQuestion 询问用户是否放行。
 
@@ -1545,6 +1567,10 @@ def _guard_code_write_path(path_str: str) -> tuple[str | None, str]:
     if allowed:
         return None, ""
 
+    # 工作区（workspace）是与编码项目目录并列的合法产出目录：直接放行，不再询问
+    if _is_in_workspace(path_str):
+        return None, ""
+
     # 用户永久允许目录（"以后该目录都允许"）→ 直接放行，不再询问
     if project_root_mgr.is_path_in_allowed_roots(path_str):
         return None, "[沙箱] 路径位于用户永久允许的目录列表中，已直接放行。"
@@ -1566,10 +1592,15 @@ def _guard_code_write_path(path_str: str) -> tuple[str | None, str]:
 
 def _write_root() -> str:
     """代码写入根目录：project_root 已设置时为 project_root（相对路径默认落在其下），
-    否则为 code_output_root（此情形下写入前会经 _guard_code_write_path 询问用户确认）。"""
+    否则为临时输出目录（此情形下写入前会经 _guard_code_write_path 询问用户确认）。
+
+    注意：临时输出目录随 workspace 设置变化，必须动态取，不能在模块导入时冻结。
+    """
     if project_root_mgr.project_root is not None:
         return str(project_root_mgr.project_root)
-    return code_output_root
+    from wdclaude.paths import paths as _paths
+
+    return str(_paths.code_output_dir)
 
 
 def _guard_bash_delete(command: str) -> tuple[str | None, str]:
@@ -1590,10 +1621,11 @@ def _guard_bash_delete(command: str) -> tuple[str | None, str]:
     root = project_root_mgr.project_root
     if root is None:
         cmd_paths = re.findall(r'[A-Za-z]:[\\/][^\s"\',;|&<>()]+', command)
-        # 命令中所有绝对路径均位于永久允许目录 → 直接放行
+        # 命令中所有绝对路径均位于工作区或永久允许目录 → 直接放行
         if cmd_paths and all(
-                project_root_mgr.is_path_in_allowed_roots(p) for p in cmd_paths):
-            return None, "[沙箱] 删除命令目标均位于用户永久允许的目录列表中，已直接放行。"
+                _is_in_workspace(p) or project_root_mgr.is_path_in_allowed_roots(p)
+                for p in cmd_paths):
+            return None, "[沙箱] 删除命令目标均位于工作区或用户永久允许的目录内，已直接放行。"
         confirmed, note = _confirm_outside_root(
             "执行删除类命令（当前未设置 project_root）", command,
             allow_path=cmd_paths[0] if cmd_paths else "",
@@ -1611,6 +1643,9 @@ def _guard_bash_delete(command: str) -> tuple[str | None, str]:
         try:
             Path(m.group(0)).resolve().relative_to(root)
         except ValueError:
+            # 工作区内的路径属合法产出目录 → 跳过，不再询问
+            if _is_in_workspace(m.group(0)):
+                continue
             # 该越界路径位于用户永久允许目录 → 跳过，不再询问
             if project_root_mgr.is_path_in_allowed_roots(m.group(0)):
                 continue

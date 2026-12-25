@@ -266,6 +266,8 @@ class AgentRuntime:
                 str(result or ""),
                 flags=re.MULTILINE,
             )
+        elif tool == "bash":
+            paths = self._extract_artifact_paths_from_bash(str(result or ""))
         for path in paths:
             path = str(path or "").strip()
             if not path:
@@ -285,6 +287,38 @@ class AgentRuntime:
                     pass
 
     @staticmethod
+    def _extract_artifact_paths_from_bash(result: str) -> List[str]:
+        """从 bash 工具输出中解析真实落盘的文件路径（去重、仅保留存在文件）。
+
+        典型来源：脚本运行时打印的「已生成: D:\\...\\xxx.pptx」，
+        此前产物面板只收录 create/str_replace，脚本产物（pptx/png/xlsx 等）
+        在「产物」里看不到，只能看到生成脚本本身。
+        """
+
+        import os
+        import re
+
+        exts = (
+            "pptx|ppt|docx|doc|xlsx|xls|pdf|md|txt|csv|json|html|png|jpg|jpeg|webp|gif|svg|mp4|mov|webm"
+        )
+        pattern = re.compile(
+            r"((?:[A-Za-z]:[\\/]|/)[^\s\"'<>|]+?\.(?:" + exts + r"))", re.IGNORECASE | re.MULTILINE
+        )
+        found: List[str] = []
+        for match in pattern.findall(str(result or "")):
+            candidate = match.strip().rstrip(".,;)")
+            if not candidate:
+                continue
+            try:
+                if not os.path.isfile(candidate):
+                    continue
+            except (OSError, ValueError):
+                continue
+            if candidate not in found:
+                found.append(candidate)
+        return found
+
+    @staticmethod
     def _guess_kind(path: str) -> str:
         lowered = path.lower()
         if lowered.endswith(".md"):
@@ -293,7 +327,9 @@ class AgentRuntime:
             return "json"
         if lowered.endswith((".xlsx", ".xls")):
             return "excel"
-        if lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")):
+        if lowered.endswith((".pptx", ".ppt", ".docx", ".doc", ".pdf")):
+            return "document"
+        if lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg")):
             return "image"
         if lowered.endswith((".mp4", ".mov", ".webm", ".avi", ".mkv")):
             return "video"
