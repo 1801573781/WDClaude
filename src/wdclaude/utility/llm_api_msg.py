@@ -172,7 +172,7 @@ class ProjectRootManager:
         if self.project_root is None:
             return False, (
                 "project_root 未设置（尚未执行 /init）。"
-                "请先执行 /init [--proj_root <路径>] 设置 project_root。"
+                "请先执行 /init 设置 project_root。"
             )
 
         p = Path(path_str)
@@ -235,8 +235,18 @@ class LLMAPIMessage:
             }
             self._append_info(context_msg)
 
-        # 504 变更：启动时不再加载 .tree_cache.md，
-        # 目录树改由 /init 执行后按 project_root 注入（见 ProjectRootManager）
+        # 启动时自动加载项目目录树（/init 产物 .tree_cache.md）注入上下文，
+        # 让 LLM 从第一轮起就了解当前工程结构；后续 /init 不再重复注入
+        tree_cache = self._load_tree_cache_for_root(self.project_root)
+        if tree_cache:
+            self._append_info({
+                "role": "system",
+                "content": f"[项目目录树]\n{tree_cache}",
+            })
+            try:
+                project_root_mgr.mark_tree_injected(str(self.project_root))
+            except Exception:
+                pass
         self._initial_msg_count = len(self.api_messages)
 
 
@@ -276,6 +286,17 @@ class LLMAPIMessage:
         if skills_section:
             base_prompt = base_prompt + "\n\n" + skills_section
 
+        # 追加提供者工具描述段（Computer Use；关闭时返回空串，提示词与今天逐字一致）
+        compprovider_section = ""
+        try:
+            from wdclaude.llm_tool import registry as _tool_registry
+            _tool_registry.bootstrap_providers()
+            compprovider_section = _tool_registry.tool_registry.build_prompt_section()
+        except Exception:
+            compprovider_section = ""
+        if compprovider_section:
+            base_prompt = base_prompt + "\n\n" + compprovider_section
+
         return [{"role": "system", "content": base_prompt}]
 
 
@@ -301,7 +322,19 @@ class LLMAPIMessage:
 
     @staticmethod
     def _load_tree_cache() -> str:
-        """[废弃] 启动时不再加载目录树（504 变更），保留方法仅为兼容旧调用方。"""
+        """[废弃] 保留方法仅为兼容旧调用方；新逻辑见 _load_tree_cache_for_root。"""
+        return ""
+
+    @staticmethod
+    def _load_tree_cache_for_root(root) -> str:
+        """读取指定项目根的目录树缓存文本（/init 产物 .tree_cache.md）。"""
+        try:
+            root_path = Path(root).expanduser().resolve() if root else _paths.b_root
+            tree_path = _paths.init_dir_for(root_path) / ".tree_cache.md"
+            if tree_path.is_file():
+                return tree_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            pass
         return ""
 
 
@@ -392,15 +425,19 @@ class LLMAPIMessage:
             command_content: 命令 .md 正文内容
             user_argument: 用户参数
         """
-        # 504 变更：斜杠命令上下文不再注入目录树（目录树仅由 /init 后注入）
         project_context = self._load_project_context(self.role)
+        # 斜杠命令重置会话时也带上项目目录树，确保 LLM 仍了解工程结构
+        directory_tree = ""
+        tree_text = self._load_tree_cache_for_root(self.project_root)
+        if tree_text:
+            directory_tree = f"[项目目录树]\n{tree_text}"
 
         new_messages = self.build_command_messages(
             command_name=command_name,
             command_content=command_content,
             user_argument=user_argument,
             project_context=project_context,
-            directory_tree="",
+            directory_tree=directory_tree,
         )
 
         self.api_messages = new_messages
@@ -412,6 +449,12 @@ class LLMAPIMessage:
         如果添加的是微信息，那么就不涉及对 api_messages 中的 memory 的压缩等操作，
         直接将微信息 append 到 api_messages 尾部即可
         """
+        try:
+            from wdclaude.message import content as _content_mod
+            if _content_mod.is_content_array(micro_info):
+                micro_info = _content_mod.normalize(micro_info)
+        except Exception:
+            pass
         msg = {
             "role": role,
             "content": micro_info
@@ -434,14 +477,22 @@ class LLMAPIMessage:
 
     # 尾部添加 tool 执行结果
     def append_tool_exec_result(self, result_msg):
-        # 因为result_msg直接就是 dict，所以直接append即可
+        # 内容归一化：字符串恒等，数组形态仅 CU 观察结果产生（设计稿 7.4）
+        try:
+            from wdclaude.message import content as _content_mod
+            if isinstance(result_msg, dict) and "content" in result_msg:
+                if _content_mod.is_content_array(result_msg.get("content")):
+                    result_msg = dict(result_msg)
+                    result_msg["content"] = _content_mod.normalize(result_msg["content"])
+        except Exception:
+            pass
         self._append_info(result_msg)
 
     # 这是一个内部的简化实现
     def _append_info(self, msg):
         self.api_messages.append(msg)
 
-    def insert_before_last_user(self, content):
+    def insert_before_last_user(self, content) -> int:
         """在最后一条 user 消息之前插入一条 user 消息（视觉 B 注入用，multimodal_spec 4.7）。
 
         消息顺序契约：会话级说明 -> B（视觉提取） -> A（用户原始输入）。
@@ -449,14 +500,20 @@ class LLMAPIMessage:
         "先插说明、再插 B" 的顺序调用两次本方法，即可得到
         [说明, B, A] 的正确排布（每次插入都落在当前最后一条 user 之前）。
         找不到 user 消息时降级为普通 append。
+        content 可以是纯文本，也可以是完整的消息 dict（native 模式带图像段）。
+        返回插入后的消息下标（供图像生命周期登记作锚点）。
         """
         insert_at = None
         for i in range(len(self.api_messages) - 1, -1, -1):
             if self.api_messages[i].get("role") == "user":
                 insert_at = i
                 break
-        msg = {"role": "user", "content": content}
+        if isinstance(content, dict) and content.get("role"):
+            msg = content
+        else:
+            msg = {"role": "user", "content": content}
         if insert_at is None:
             self._append_info(msg)
-        else:
-            self.api_messages.insert(insert_at, msg)
+            return len(self.api_messages) - 1
+        self.api_messages.insert(insert_at, msg)
+        return insert_at

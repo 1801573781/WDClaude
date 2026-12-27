@@ -94,6 +94,10 @@ class VisionRuntime:
         token_budget: int,
         vision_enabled: bool = True,
         intent_classify_enabled: bool = True,
+        lifetime_rounds: int = -1,
+        evict_on_pressure: bool = True,
+        crop_lifetime_rounds: int = 2,
+        pressure_keep_recent: int = 2,
     ) -> None:
         self.registry = registry
         self.client = client
@@ -103,6 +107,15 @@ class VisionRuntime:
         self.token_budget = int(token_budget)
         self.vision_enabled = vision_enabled
         self.intent_classify_enabled = intent_classify_enabled
+        # native 模式图像生命周期管理器（每会话一个；降级只在视图层生效）
+        from wdclaude.vision.lifecycle import ImageLifecycleManager
+
+        self.lifecycle = ImageLifecycleManager(
+            lifetime_rounds=int(lifetime_rounds),
+            evict_on_pressure=bool(evict_on_pressure),
+            crop_lifetime_rounds=int(crop_lifetime_rounds),
+            pressure_keep_recent=int(pressure_keep_recent),
+        )
         # view_image 工具惰性创建（tool_executor 注册时拉起）
         self._view_image: Any | None = None
 
@@ -118,6 +131,7 @@ class VisionRuntime:
                 mode=self.mode,
                 max_zoom=self.max_zoom,
                 token_budget=self.token_budget,
+                lifecycle=self.lifecycle,
             )
         return self._view_image
 
@@ -185,6 +199,24 @@ def create_vision_runtime(
         vision_enabled=bool(_cfg_get(vision_cfg, "enabled", True)),
         intent_classify_enabled=bool(
             _cfg_get(vision_cfg, "intent_classify_enabled", True)
+        ),
+        lifetime_rounds=int(
+            _cfg_get(multimodal_cfg, "image_lifetime_rounds", -1)
+            if _cfg_get(multimodal_cfg, "image_lifetime_rounds", -1) is not None
+            else -1
+        ),
+        evict_on_pressure=bool(
+            _cfg_get(multimodal_cfg, "image_evict_on_context_pressure", True)
+        ),
+        crop_lifetime_rounds=int(
+            _cfg_get(multimodal_cfg, "crop_image_lifetime_rounds", 2)
+            if _cfg_get(multimodal_cfg, "crop_image_lifetime_rounds", 2) is not None
+            else 2
+        ),
+        pressure_keep_recent=int(
+            _cfg_get(multimodal_cfg, "pressure_keep_recent_images", 2)
+            if _cfg_get(multimodal_cfg, "pressure_keep_recent_images", 2) is not None
+            else 2
         ),
     )
 

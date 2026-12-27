@@ -9,6 +9,7 @@ model_chat:
   initial_max_tokens: 90000  # 单次请求 token 上限，初始化值（如果与 LLM 交互失败，重试的时候，还会增加这个值）
   max_retries: 3             # 与 LLM 交互，如果失败，重试次数
   max_tokens_limit: 640000   # 单次请求 token 上限，最终值（不会比这个更高的）
+  context_window_tokens: 256000  # 模型上下文窗口（输入+输出总上限），用于上下文压力/图像降级判断
   temperature: 0.3           # 创造性程度
 
 # 工具解析配置（独立于模型，与具体模型解耦）
@@ -72,14 +73,17 @@ web_search:
   domain_fail_cooldown: 600  # 域名熔断冷却时长（秒），到期自动解封
 
 # 视觉/多模态配置（spec/multimodal_spec.md 10.1）
+# native 模式（multimodal.mode=native）下这些参数是主模型看图质量的直接杠杆：
+# detail=high 让图像 token 预算给满（密集截图 OCR 依赖分辨率），
+# max_long_edge_px 调到 2000 避免压缩先丢掉细节。
 vision:
-  enabled: true                    # 总开关；false 时 media_input 引用不触发视觉提取，按 operation_target 处理
+  enabled: true                    # 总开关；false 时 media_input 引用不触发视觉注入，按 operation_target 处理
   max_images_per_request: 50        # 单次输入图像数上限，超出 fail-fast 终止会话（提示分批提供）
-  max_long_edge_px: 1500           # 预处理最长边压缩上限（LANCZOS）
-  detail: auto                     # OpenAI 兼容接口透传参数: low / high / auto
-  zoom_min_edge: 1024              # 特写上采样最短边
+  max_long_edge_px: 2000           # 预处理最长边压缩上限（LANCZOS）；native 看图质量第一杠杆
+  detail: high                     # OpenAI 兼容接口透传参数: low / high / auto（native 建议 high）
+  zoom_min_edge: 1280              # 特写上采样最短边（裁剪放大后给主模型看）
   view_image_max_zoom: 50           # 会话级特写次数上限（熔断）
-  view_image_token_budget: 50000   # 会话级视觉旁路 token 预算（熔断）
+  view_image_token_budget: 50000   # 会话级视觉旁路 token 预算（熔断；native 下 view_image 不再调旁路模型）
   intent_classify_enabled: true    # L1 意图判断开关；false 回退旧行为（候选引用一律按需求文档预读）
 
 # 媒体 Handler 装配表（配置驱动，D10；importlib 动态加载，spec 10.1）
@@ -105,8 +109,22 @@ media_gen:
   video_poll_max_attempts: 120  # 视频任务最大轮询次数（约 10 分钟）
 
 # 多模态注入模式（spec/multimodal_spec.md 第 5 章）
+# 切换只需改 mode 一行：其余配套（detail、预处理分辨率、图像生命周期、
+# view_image 特写路由、注入/降级/恢复）全部由配置自洽接管，无需再改代码。
+#   cascade = 视觉旁路模型（main_mlm）转述成文字注入，主模型只读文字
+#   native  = 主模型直接接收图像段（image_url），像素由主模型自己看
 multimodal:
-  mode: cascade                    # cascade(默认,A+B级联) | native(单一多模态,仅显式 opt-in)
-  image_lifetime_rounds: -1        # native 模式策略性降级轮数，-1 永不
-  image_evict_on_context_pressure: true   # 生存性降级（不受 -1 豁免）
+  mode: native                     # cascade(A+B级联) | native(主模型直接看图)
+  image_lifetime_rounds: -1        # 用户上传原图的策略性降级轮数，-1 = 永不自动降级（原图交给上下文压力兜底）
+  crop_image_lifetime_rounds: 2    # view_image 产生的裁剪/定位图寿命（轮数），短寿命以尽早释放临时像素；-1=永不
+  image_evict_on_context_pressure: true   # 生存性降级：上下文逼近窗口上限时按需降级最旧历史图
+  pressure_keep_recent_images: 2   # 压力降级时保留的最近活跃图数量（只降到够用）
   image_cache_aware: false         # 缓存感知保留（预留）
+
+
+computer_use:
+  enabled: true
+  helper_mode: ""        # 先用替身跑通；确认流程后再改成 "" 用真实 UIA
+  max_level: "L1"
+  max_steps: 300            # 单次 Query 的工具步数上限（每个新 Query 重置）
+  max_actions_per_minute: 300   # 单位时间动作数上限

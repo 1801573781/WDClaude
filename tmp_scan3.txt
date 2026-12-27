@@ -1,0 +1,27 @@
+D:\AI\WDClaude\src\wdclaude\webui\server.py:23: from .adapters import ask_user_bridge
+D:\AI\WDClaude\src\wdclaude\webui\server.py:104: ask_user_bridge.get_default_bridge().install()
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:20: __all__ = ["AskUserBridge", "get_default_bridge"]
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:47: class AskUserBridge:
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:62: def install(self) -> None:
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:76: def uninstall(self) -> None:
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:205: _BRIDGE = AskUserBridge()
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:216: def get_default_bridge() -> AskUserBridge:
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:219: return _BRIDGE
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:275: return _BRIDGE.provide(question, choices, conversation_id=active_id, emitter=emitter)
+D:\AI\WDClaude\src\wdclaude\webui\routes\conversations.py:14: from ..adapters import ask_user_bridge
+D:\AI\WDClaude\src\wdclaude\webui\routes\conversations.py:125: ask_user_bridge.set_current_conversation(
+D:\AI\WDClaude\src\wdclaude\webui\routes\conversations.py:132: ask_user_bridge.set_current_conversation(None)
+D:\AI\WDClaude\src\wdclaude\webui\service\agent_runtime.py:411: from ..adapters import ask_user_bridge
+D:\AI\WDClaude\src\wdclaude\webui\service\agent_runtime.py:413: ctx = ask_user_bridge.take_context()
+D:\AI\WDClaude\src\wdclaude\webui\service\agent_runtime.py:428: from ..adapters import ask_user_bridge
+D:\AI\WDClaude\src\wdclaude\webui\service\agent_runtime.py:430: ask_user_bridge.bind_context(ctx)
+D:\AI\WDClaude\src\wdclaude\webui\service\agent_runtime.py:454: ask_user_bridge.clear_current_thread_context()
+D:\AI\WDClaude\src\wdclaude\webui\service\command_service.py:377: from ...cli.computer_use_cli import handle_computer_command
+D:\AI\WDClaude\src\wdclaude\webui\service\session_manager.py:17: from ..adapters import ask_user_bridge
+D:\AI\WDClaude\src\wdclaude\webui\service\session_manager.py:244: bridge = ask_user_bridge.get_default_bridge()
+D:\AI\WDClaude\src\wdclaude\webui\service\session_manager.py:245: ok = bridge.submit(request_id, answer)
+D:\AI\WDClaude\src\wdclaude\webui\ws\events.py:20: from ..adapters import ask_user_bridge
+D:\AI\WDClaude\src\wdclaude\webui\ws\events.py:87: bridge = ask_user_bridge.get_default_bridge()
+D:\AI\WDClaude\src\wdclaude\webui\ws\events.py:88: bridge.resend_pending(
+D:\AI\WDClaude\src\wdclaude\webui\ws\events.py:180: bridge = ask_user_bridge.get_default_bridge()
+D:\AI\WDClaude\src\wdclaude\webui\ws\events.py:187: ok = await asyncio.to_thread(bridge.submit, request_id, answer)

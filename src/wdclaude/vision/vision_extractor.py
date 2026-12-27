@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wdclaude.paths import paths
+from wdclaude.paths import paths as _paths
 from wdclaude.vision.image_processor import ImageDecodeError
 from wdclaude.vision.media_types import (
     MediaAsset,
@@ -52,6 +52,15 @@ TRUST_HINT = (
     "[提示] 以上为多模态模型转述，OCR 可能有误，与代码实际内容矛盾时请以 "
     "file_view 为准。原图在磁盘，可用 view_image 重看（支持 region 裁剪特写）。"
 )
+
+# native 模式（主模型直接看图）的信任提示与头部：
+# 不再注入旁路转述正文，只给"资产清单 + 路径锚点"，像素由主模型自己看
+NATIVE_TRUST_HINT = (
+    "[提示] 以上图像已随本消息直接提供（native 模式，主模型直接看像素），"
+    "内容以图像本身为准；需要局部细节时用 view_image 裁剪特写（region 坐标）。"
+)
+
+NATIVE_HEADER = "[视觉输入] x{n} (native 直连，主模型直接看图)"
 
 PURE_IMAGE_HEADER = "[用户未提供文字说明，以下为图像内容提取与意图画像]"
 
@@ -122,6 +131,22 @@ def is_pure_image(text: str) -> bool:
 
 def _load_prompt(name: str) -> str:
     return (PROMPTS_DIR / name).read_text(encoding="utf-8")
+
+
+def _resolve_media_ref(ref: str) -> str:
+    """把裸文件名（如前端上传的 image.png）解析为磁盘真实绝对路径。
+
+    用户说「请按照 image.png 修改问题」时，原文里只有展示名；上传附件实际
+    落盘在 .wdclaude/webui/uploads/<时间戳>_image.png。此处按后缀匹配解析，
+    解析不到时原样返回（保留原有错误提示，便于用户排查）。
+    """
+    try:
+        from wdclaude.utility.file_lookup import resolve_attachment_path
+
+        resolved = resolve_attachment_path(ref)
+        return resolved or ref
+    except Exception:
+        return ref
 
 
 _UNCERTAIN_LINE = re.compile(
@@ -354,7 +379,7 @@ class VisionExtractor:
 # 流水线入口（L1 判定 media_input 之后的链路，4.1）
 # ----------------------------------------------------------------------
 def run_vision_pipeline(
-    paths: list[str],
+    media_paths: list[str],
     registry: MediaRegistry,
     extractor: VisionExtractor,
     *,
@@ -369,9 +394,29 @@ def run_vision_pipeline(
     - 解码失败（魔数/EXIF/PIL）-> 转为 VisionFatalError
     - 视觉模型调用失败 -> VisionClient 抛出
     """
-    if len(paths) > extractor.max_images_per_request:
+    assets = _prepare_assets(media_paths, registry, extractor)
+    try:
+        result = extractor.extract_full(assets, pure_image=pure_image)
+    except VisionFatalError as exc:
         raise VisionFatalError(
-            f"图像数超出上限（{len(paths)} > {extractor.max_images_per_request}），"
+            f"{exc}；建议检查网络连通性、稍后重试或减少图片数量"
+        ) from exc
+    b_message = extractor.render_b(result, pure_image=pure_image)
+    return result, b_message
+
+
+def _prepare_assets(
+    media_paths: list[str],
+    registry: MediaRegistry,
+    extractor: VisionExtractor,
+) -> list[MediaAsset]:
+    """resolve -> preprocess（两个模式共用的前半段，零视觉模型调用）。
+
+    任何失败均以 VisionFatalError 抛出（含失败路径清单与建议，4.9 fail-fast）。
+    """
+    if len(media_paths) > extractor.max_images_per_request:
+        raise VisionFatalError(
+            f"图像数超出上限（{len(media_paths)} > {extractor.max_images_per_request}），"
             f"请分批提供图片"
         )
     handler = registry.handler_for(MediaKind.IMAGE)
@@ -383,13 +428,15 @@ def run_vision_pipeline(
     assets: list[MediaAsset] = []
     failed: list[str] = []
     last_err: Exception | None = None
-    for p in paths:
+    for p in media_paths:
+        # 裸文件名（如前端上传的 image.png）先解析为真实绝对路径
+        p = _resolve_media_ref(p)
         # 远程图像 URL：全景提取需要本地像素（后缀判定、解码、尺寸统计），
         # 先落地到 media/download 缓存再走既有预处理链路
         local_path = p
         if is_remote_url(p):
             try:
-                local_path = str(materialize(p, paths.media_download_dir))
+                local_path = str(materialize(p, _paths.media_download_dir))
             except RemoteFetchError as exc:
                 raise VisionFatalError(str(exc)) from exc
         ext = Path(local_path).suffix.lower()
@@ -426,11 +473,32 @@ def run_vision_pipeline(
             f"图像预处理失败，失败路径清单: {failed}；最后一次错误: {last_err}。"
             f"建议检查图片文件是否损坏或更换图片后重试"
         )
-    try:
-        result = extractor.extract_full(assets, pure_image=pure_image)
-    except VisionFatalError as exc:
-        raise VisionFatalError(
-            f"{exc}；建议检查网络连通性、稍后重试或减少图片数量"
-        ) from exc
-    b_message = extractor.render_b(result, pure_image=pure_image)
-    return result, b_message
+    return assets
+
+
+def run_native_pipeline(
+    media_paths: list[str],
+    registry: MediaRegistry,
+    extractor: VisionExtractor,
+    *,
+    pure_image: bool,
+) -> tuple[list[MediaAsset], str]:
+    """native 直连方案流水线：resolve -> preprocess -> 资产清单文本。
+
+    与 cascade 的关键差别：不调用视觉旁路模型做转述（避免"转述与原图并存"
+    导致主模型采信有损文本），像素由主模型直接看。返回：
+    - assets：预处理产物清单（调用方按序转成图像段，段下标即清单下标）
+    - inventory：资产清单文本（路径锚点 + 尺寸 + 信任提示），与图像段同消息注入
+    """
+    assets = _prepare_assets(media_paths, registry, extractor)
+    lines: list[str] = [NATIVE_HEADER.format(n=len(assets))]
+    if pure_image:
+        lines.append("[用户未提供文字说明，以下是随消息提供的图像，请先看图再决定下一步]")
+    for i, asset in enumerate(assets, 1):
+        original = str(asset.meta.get("original_path", str(asset.path)))
+        fmt = str(asset.meta.get("original_format", "PNG")).upper()
+        lines.append(f"[图{i}] {original} ({asset.dimensions}, {fmt})")
+        if asset.meta.get("animated_first_frame"):
+            lines.append("[说明] 动图仅取首帧")
+    lines.append(NATIVE_TRUST_HINT)
+    return assets, "\n".join(lines)

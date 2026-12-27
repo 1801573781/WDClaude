@@ -1,0 +1,11 @@
+D:\AI\WDClaude\src\wdclaude\cli\computer_use_cli.py:53: def register_ask_callback() -> bool:
+D:\AI\WDClaude\src\wdclaude\cli\computer_use_cli.py:72: mgr.set_ask_callback(_ask)
+D:\AI\WDClaude\src\wdclaude\cli\mycli.py:41: _cu_cli.register_ask_callback()
+D:\AI\WDClaude\src\wdclaude\cli\mycli.py:1908: _cu_cli.register_ask_callback()
+D:\AI\WDClaude\src\wdclaude\computer_use\approval.py:568: def set_ask_callback(self, cb: Optional[Callable[[str, List[str]], str]]) -> None:
+D:\AI\WDClaude\src\wdclaude\tools\ask_user_question.py:14: # 可替换的回答来源（Web UI 通过 set_answer_provider 注册；
+D:\AI\WDClaude\src\wdclaude\tools\ask_user_question.py:19: def set_answer_provider(provider: Callable[[str, list[str] | None], str] | None) -> None:
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:70: from ...tools.ask_user_question import set_answer_provider
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:72: set_answer_provider(provide_with_active)
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:78: from ...tools.ask_user_question import set_answer_provider
+D:\AI\WDClaude\src\wdclaude\webui\adapters\ask_user_bridge.py:80: set_answer_provider(None)

@@ -27,6 +27,20 @@ __all__ = [
 _ID_RE = re.compile(r"[^A-Za-z0-9_\-]")
 _ID_MAX = 96
 
+# WDClaude 自身源码/基础设施目录：这些目录下的文件属于项目本身，不作为会话产物
+_INTERNAL_TOP_DIRS = {
+    "src",
+    "frontend",
+    "venv",
+    ".venv",
+    "node_modules",
+    ".git",
+    ".wdclaude",
+    ".idea",
+    ".pytest_cache",
+    ".ruff_cache",
+}
+
 
 def repo_root() -> Path:
     """返回仓库根目录（本文件位于 <root>/src/wdclaude/webui/storage/__init__.py）。"""
@@ -73,3 +87,36 @@ def safe_id(value: str) -> str:
     if not cleaned:
         raise ValueError("标识符不能为空")
     return cleaned[:_ID_MAX]
+
+
+def is_internal_path(path: str) -> bool:
+    """路径是否落在 WDClaude 自身源码/运行数据目录下（这类文件不算会话产物）。"""
+
+    import os
+
+    if not str(path or "").strip():
+        return False
+    try:
+        target = Path(os.path.abspath(str(path)))
+        rel = target.relative_to(repo_root())
+    except (OSError, ValueError):
+        return False
+    parts = rel.parts
+    if not parts:
+        return True
+    return parts[0].lower() in _INTERNAL_TOP_DIRS
+
+
+def artifact_key(path: str) -> str:
+    """产物路径的去重键（绝对路径 + 正斜杠 + 大小写不敏感）。"""
+
+    import os
+
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    try:
+        resolved = os.path.abspath(text)
+    except (OSError, ValueError):
+        resolved = text
+    return resolved.replace("\\", "/").casefold()

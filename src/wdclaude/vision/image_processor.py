@@ -29,11 +29,27 @@ from PIL import Image, ImageDraw, ImageOps
 # ----------------------------------------------------------------------
 # 常量（与 spec 10.1 配置项一一对应，此处仅为缺省值）
 # ----------------------------------------------------------------------
-DEFAULT_MAX_LONG_EDGE_PX = 1500     # vision.max_long_edge_px
-DEFAULT_ZOOM_MIN_EDGE = 1024        # vision.zoom_min_edge
+DEFAULT_MAX_LONG_EDGE_PX = 1500     # vision.max_long_edge_px 的兜底值
+DEFAULT_ZOOM_MIN_EDGE = 1024        # vision.zoom_min_edge 的兜底值
 DEFAULT_PADDING_RATIO = 0.05        # crop 边缘外扩比例（7.2）
 LOCATOR_BASE_LONG_EDGE = 512        # 画框定位图底图长边（7.3）
 LOCATOR_BORDER_PX = 3               # 画框线宽（7.3）
+
+
+def _config_int(section: str, key: str, default: int) -> int:
+    """读取 config.yaml 对应节的整型配置（缺省或失败回退 default）。
+
+    预处理/特写的分辨率参数（max_long_edge_px / zoom_min_edge）是视觉
+    质量的直接杠杆，改配置必须立即生效，不能在代码里写死常量。
+    """
+    try:
+        from wdclaude.utility.config_loader import global_cfg
+
+        sec = getattr(global_cfg, section, None)
+        val = getattr(sec, key, None) if sec is not None else None
+        return default if val is None else int(val)
+    except Exception:
+        return default
 
 # 魔数表：格式名 -> (magic 头, mime)；防伪扩展名（4.3 第 1 条）
 MAGIC_SIGNATURES: list[tuple[str, bytes, str]] = [
@@ -200,13 +216,18 @@ def _load_source(path: Path) -> tuple[Image.Image, bool]:
 def preprocess_image(
     src: Path,
     *,
-    max_long_edge_px: int = DEFAULT_MAX_LONG_EDGE_PX,
+    max_long_edge_px: int | None = None,
 ) -> ProcessedImage:
     """完整预处理（4.3）：魔数/EXIF/首帧 → 最长边压缩 → 产物落盘 PNG。
 
+    max_long_edge_px 缺省时读取 vision.max_long_edge_px（改配置即时生效）。
     产物路径 `.wdclaude/media/processed/<原名>_<hash8>.png`，hash 取原文件
     内容 sha1 前 8 位（同图幂等、不覆盖原图）。
     """
+    if max_long_edge_px is None:
+        max_long_edge_px = _config_int(
+            "vision", "max_long_edge_px", DEFAULT_MAX_LONG_EDGE_PX
+        )
     src = Path(src)
     if not src.is_file():
         raise ImageDecodeError(f"图像文件不存在: {src}")
@@ -356,12 +377,15 @@ def crop_and_zoom(
     box: RegionBox,
     *,
     padding_ratio: float = DEFAULT_PADDING_RATIO,
-    min_edge: int = DEFAULT_ZOOM_MIN_EDGE,
+    min_edge: int | None = None,
 ) -> Path:
     """裁剪链路（7.2）：解析后的 box → 外扩裁剪 → 上采样 → 落盘 view 目录。
 
+    min_edge 缺省时读取 vision.zoom_min_edge（改配置即时生效）。
     产物名 `<原名>_r<hash6>.png`，hash 取 box 四值（同区域幂等）。
     """
+    if min_edge is None:
+        min_edge = _config_int("vision", "zoom_min_edge", DEFAULT_ZOOM_MIN_EDGE)
     img, _ = _load_source(Path(src))
     cropped = crop_region(img, box, padding_ratio=padding_ratio)
     zoomed = upscale_to_min_edge(cropped, min_edge)

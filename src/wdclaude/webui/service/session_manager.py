@@ -15,6 +15,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from ..adapters import ask_user_bridge
+from ..storage import is_internal_path
 from ..storage.conversation_store import ConversationStore
 from ..storage.event_log import EventLog
 from .agent_runtime import AgentRuntime
@@ -25,6 +26,16 @@ from .interrupt_service import ExecutionGate, InterruptService, get_execution_ga
 logger = logging.getLogger(__name__)
 
 __all__ = ["SessionManager", "SessionEntry"]
+
+
+def _is_internal_artifact_event(event: Dict[str, Any]) -> bool:
+    """产物事件是否指向 WDClaude 自身源码/运行数据（属于脏数据，回放时过滤）。"""
+
+    if not isinstance(event, dict) or event.get("type") != "artifact":
+        return False
+    payload = event.get("payload") or {}
+    path = payload.get("path") if isinstance(payload, dict) else ""
+    return bool(path) and is_internal_path(str(path))
 
 
 class SessionEntry:
@@ -189,6 +200,34 @@ class SessionManager:
     def rename(self, conversation_id: str, title: str) -> Optional[Dict[str, Any]]:
         return self.store.rename(conversation_id, title)
 
+    def remove_artifacts(
+        self, conversation_id: str, path: str = "", all_items: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """移除产物记录（单条或全部），并推送 artifact_removed 事件。
+
+        事件会落入事件日志：刷新/重连重放事件流时，产品列表不会把已删条目复活。
+        """
+
+        result = self.store.remove_artifacts(conversation_id, path=path, all_items=all_items)
+        if result is None:
+            return None
+        entry = self.get_or_create(conversation_id)
+        if entry is not None:
+            removed = [
+                str((it or {}).get("path") or "")
+                for it in (result.get("removed") or [])
+                if isinstance(it, dict)
+            ]
+            entry.event_bus.push(
+                "artifact_removed",
+                {
+                    "all": bool(all_items),
+                    "path": str(path or ""),
+                    "paths": [p for p in removed if p],
+                },
+            )
+        return result
+
     # ---------- 空闲回收 ----------
 
     def reap_idle(self, now: Optional[float] = None) -> List[str]:
@@ -217,7 +256,10 @@ class SessionManager:
             if seq in in_memory:
                 continue
             merged[seq] = event
-        return [merged[k] for k in sorted(merged.keys())]
+        events = [merged[k] for k in sorted(merged.keys())]
+        # 产物事件里可能有历史脏数据（WDClaude 自身源码/运行数据被误记为产物），
+        # 回放时按路径过滤掉，避免前端「产物」面板把项目文件当成会话产物。
+        return [ev for ev in events if not _is_internal_artifact_event(ev)]
 
     def last_seq(self, conversation_id: str) -> int:
         entry = self.get(conversation_id)

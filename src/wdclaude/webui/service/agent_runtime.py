@@ -13,10 +13,23 @@
 from __future__ import annotations
 
 import inspect
+import os
+import re
 import threading
 import time
 import traceback
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+def _is_wdclaude_internal(path: Any) -> bool:
+    """惰性调用 storage.is_internal_path（失败返回 False，不影响产物提取）。"""
+
+    try:
+        from ..storage import is_internal_path  # type: ignore
+
+        return bool(is_internal_path(str(path or "")))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def allowed_done_fallback() -> bool:
@@ -51,6 +64,16 @@ def _truncate(text: Any, limit: int = 20000) -> str:
     return s[:limit] + f"\n…[已截断，共 {len(s)} 字符]"
 
 
+def _public_params(params: Any) -> dict:
+    """剥离工具参数中的内部标记键（下划线开头，如 _is_unclosed/_error）。
+
+    这些键是解析层的内部状态，展示到工具卡片里只会变成噪声。
+    """
+    if not isinstance(params, dict):
+        return {}
+    return {k: v for k, v in params.items() if not str(k).startswith("_")}
+
+
 class AgentRuntime:
     """单个 Web 会话的执行运行时。"""
 
@@ -79,6 +102,8 @@ class AgentRuntime:
         self._turn_index = 0
         self._done_emitted = False
         self._last_info_text = ""
+        # 本次会话已记录过的产物路径（规范化 key），用于去重
+        self._artifact_keys: set = set()
         # 是否已从事件日志重建过历史上下文（避免重复注入）
         self.history_restored = False
 
@@ -179,7 +204,7 @@ class AgentRuntime:
         call_id = self._next_call_id(str(name or ""))
         self.event_bus.push(
             "tool_call",
-            {"call_id": call_id, "tool": str(name or ""), "params": params or {}},
+            {"call_id": call_id, "tool": str(name or ""), "params": _public_params(params)},
         )
 
     def _cb_print_tool_result(self, name: str = "", result: Any = None, params: Any = None) -> None:
@@ -195,7 +220,7 @@ class AgentRuntime:
                 "tool": str(name or ""),
                 "result": _truncate(raw, self._TOOL_RESULT_LIMIT),
                 "truncated": truncated,
-                "params": params or {},
+                "params": _public_params(params),
             },
         )
         self._emit_artifact_if_any(str(name or ""), params or {}, raw)
@@ -248,8 +273,11 @@ class AgentRuntime:
     def _emit_artifact_if_any(self, tool: str, params: Any, result: str = "") -> None:
         """落盘类工具 -> 推送 artifact 事件并记录。
 
-        - create / str_replace：参数中的 path 即产物路径
+        - create / str_replace：参数中的 path 即产物路径（同一路径只保留一条，
+          str_replace 原地修改只刷新已有条目的时间戳与来源工具）
         - image_generate / video_generate：从工具返回文本中解析落盘文件路径
+        - bash：只认「已生成 / 已保存」等明确落盘语句里的新近文件
+        - 属于 WDClaude 自身源码/运行数据的路径一律忽略
         """
 
         paths: List[str] = []
@@ -259,8 +287,6 @@ class AgentRuntime:
                 if path:
                     paths.append(path)
         elif tool in {"image_generate", "video_generate"}:
-            import re
-
             paths = re.findall(
                 r"^- (.+?\.(?:mp4|mov|webm|png|jpg|jpeg|webp|gif))",
                 str(result or ""),
@@ -272,12 +298,19 @@ class AgentRuntime:
             path = str(path or "").strip()
             if not path:
                 continue
+            if self._is_internal_path(path):
+                continue
+            key = self._artifact_key(path)
+            updated = bool(key) and key in self._artifact_keys
+            if key:
+                self._artifact_keys.add(key)
             artifact = {
                 "name": path.replace("\\", "/").rsplit("/", 1)[-1],
                 "path": path,
                 "kind": self._guess_kind(path),
                 "source_tool": tool,
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "updated": updated,
             }
             self.event_bus.push("artifact", artifact)
             if self.store is not None:
@@ -290,13 +323,9 @@ class AgentRuntime:
     def _extract_artifact_paths_from_bash(result: str) -> List[str]:
         """从 bash 工具输出中解析真实落盘的文件路径（去重、仅保留存在文件）。
 
-        典型来源：脚本运行时打印的「已生成: D:\\...\\xxx.pptx」，
-        此前产物面板只收录 create/str_replace，脚本产物（pptx/png/xlsx 等）
-        在「产物」里看不到，只能看到生成脚本本身。
+        只认「已生成 / 已保存 / saved / written」这类明确落盘语句所在的行，
+        且文件 mtime 必须是本次会话新近写入，避免把 dir / ls 的目录列表当成产物。
         """
-
-        import os
-        import re
 
         exts = (
             "pptx|ppt|docx|doc|xlsx|xls|pdf|md|txt|csv|json|html|png|jpg|jpeg|webp|gif|svg|mp4|mov|webm"
@@ -304,19 +333,47 @@ class AgentRuntime:
         pattern = re.compile(
             r"((?:[A-Za-z]:[\\/]|/)[^\s\"'<>|]+?\.(?:" + exts + r"))", re.IGNORECASE | re.MULTILINE
         )
+        marker = re.compile(
+            r"(已生成|已保存|已创建|已写入|已导出|生成成功|保存成功|saved|written|generated|输出到|saved to|written to)",
+            re.IGNORECASE,
+        )
+        now = time.time()
         found: List[str] = []
-        for match in pattern.findall(str(result or "")):
-            candidate = match.strip().rstrip(".,;)")
-            if not candidate:
+        for line in str(result or "").splitlines():
+            if not marker.search(line):
                 continue
-            try:
-                if not os.path.isfile(candidate):
+            for match in pattern.findall(line):
+                candidate = match.strip().rstrip(".,;)")
+                if not candidate or candidate in found:
                     continue
-            except (OSError, ValueError):
-                continue
-            if candidate not in found:
+                try:
+                    if not os.path.isfile(candidate):
+                        continue
+                    if now - os.stat(candidate).st_mtime > 600:
+                        continue
+                except (OSError, ValueError):
+                    continue
                 found.append(candidate)
         return found
+
+    @staticmethod
+    def _artifact_key(path: Any) -> str:
+        """产物路径的规范化去重键（大小写不敏感、统一正斜杠）。"""
+
+        text = str(path or "").strip()
+        if not text:
+            return ""
+        try:
+            resolved = os.path.abspath(text)
+        except (OSError, ValueError):
+            resolved = text
+        return resolved.replace("\\", "/").casefold()
+
+    @staticmethod
+    def _is_internal_path(path: str) -> bool:
+        """路径是否落在 WDClaude 自身源码/基础设施目录下（这类文件不算产物）。"""
+
+        return _is_wdclaude_internal(path)
 
     @staticmethod
     def _guess_kind(path: str) -> str:

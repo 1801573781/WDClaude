@@ -97,6 +97,8 @@ class CommandService:
             "/tokens": {"": self._tokens},
             "/new": {"session": self._new_session, "": self._new_session},
             "/help": {"": self._help},
+            "/init": {"": self._init, "file": self._init_file, "f": self._init_file},
+            "/computer": {"": self._computer},
         }
         bucket = table.get(head)
         if bucket is None:
@@ -319,20 +321,95 @@ class CommandService:
         if loop is None or not hasattr(loop, "new_session"):
             return {"ok": False, "summary": "引擎不支持新建 Session", "text": "不支持新建 Session"}
         loop.new_session()
-        return {"ok": True, "summary": "已开启新的 Engine Session", "text": "新 Session 已开启"}
-
-    def _help(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
-        try:
-            from ...command.registry import registry  # type: ignore
-
-            names = registry.list_command_names() if hasattr(registry, "list_command_names") else []
-        except Exception:  # noqa: BLE001
-            names = []
+        # 记录「上下文重置边界」事件：历史重建只取该事件之后的事件，
+        # 避免重启后把重置前的对话又恢复回模型上下文
+        bus = getattr(runtime, "event_bus", None)
+        if bus is not None:
+            try:
+                bus.push("session_reset", {"scope": "context"})
+            except Exception:  # noqa: BLE001
+                pass
         return {
             "ok": True,
-            "summary": f"共 {len(names)} 个已注册命令",
+            "summary": "已开启新的 Engine Session",
+            "text": "已开启新 Session：模型上下文已重置（历史记录、记忆与日志文件保留）",
+        }
+
+    def _init_common(self, mode: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        """执行 /init（为当前配置的项目根生成工程树并注入当前会话上下文）。"""
+
+        try:
+            from ...cli.tree_visualizer import create_project_tree
+            from ...paths import paths as _paths
+            from ...utility.llm_api_msg import project_root_mgr
+
+            root = project_root_mgr.project_root or _paths.code_project
+            if root is None:
+                return {"ok": False, "summary": "项目根未设置", "text": "项目根未设置"}
+            ok_flag = create_project_tree(root_path=root, mode=mode)
+            if not ok_flag:
+                return {"ok": False, "summary": "项目工程树创建失败", "text": "项目工程树创建失败"}
+            # 当前会话的 QueryLoop 存在时，把目录树注入其 api_messages（每个根仅一次）
+            runtime = (ctx or {}).get("runtime")
+            loop = getattr(runtime, "query_loop", None) if runtime is not None else None
+            api_messages = getattr(loop, "api_messages", None) if loop is not None else None
+            if api_messages is not None:
+                try:
+                    project_root_mgr.inject_tree_cache(api_messages)
+                except Exception:  # noqa: BLE001
+                    pass
+            text = (
+                f"项目工程树创建完成（project_root={root}）。"
+                if mode == "init" else f"函数级摘要创建完成（project_root={root}）。"
+            )
+            return {"ok": True, "summary": text, "text": text, "data": {"project_root": str(root)}}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "summary": f"/init 执行失败：{exc}", "text": f"/init 执行失败：{exc}"}
+
+    def _init(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        return self._init_common("init", ctx)
+
+    def _init_file(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        return self._init_common("init_file", ctx)
+
+    def _computer(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            from ...cli.computer_use_cli import handle_computer_command
+
+            outcome = handle_computer_command(arg or "")
+            text = str(outcome.get("message", "") or "")
+            return {
+                "ok": bool(outcome.get("ok", True)),
+                "summary": text.splitlines()[0][:80] if text else "Computer Use",
+                "text": text,
+                "data": outcome,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "summary": f"/computer 执行失败：{exc}", "text": f"/computer 执行失败：{exc}"}
+
+    def _help(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
+        names: List[str] = []
+        try:
+            from ...command.builtin import BUILTIN_COMMAND_NAMES
+
+            names.extend(list(BUILTIN_COMMAND_NAMES))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from ...command.scanner import CommandScanner
+            from ...paths import paths as _paths
+
+            scanned = CommandScanner(_paths.code_project).scan()
+            for name in scanned.list_command_names():
+                if name not in names:
+                    names.append(name)
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "ok": True,
+            "summary": f"共 {len(names)} 个可用命令",
             "data": {"commands": list(names)},
-            "text": "\n".join(list(names)) or "（无已注册命令）",
+            "text": "\n".join(names) or "（无可用命令）",
         }
 
 

@@ -579,6 +579,34 @@ textarea:focus {
   flex: 1;
 }
 
+/* New Session 按钮：与「工作台」形成并排的实体按钮 */
+.new-session-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--shadow-sm);
+}
+
+.new-session-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: #c7d2fe;
+  color: var(--accent-ink);
+}
+
+.step-time {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .chat-stream {
   flex: 1;
   overflow-y: auto;
@@ -699,6 +727,14 @@ textarea:focus {
   gap: 2px;
   max-width: 80%;
   min-width: 0;
+}
+
+.user-time {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  padding-right: 4px;
 }
 
 .user-copy {
@@ -1120,6 +1156,60 @@ textarea:focus {
   margin: 0;
 }
 
+/* ---------- 右键复制菜单 ---------- */
+
+.copy-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 240px;
+  max-width: min(420px, 90vw);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  padding: 6px;
+}
+
+.copy-menu-title {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 2px 8px 6px;
+}
+
+.copy-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.copy-menu-item:hover {
+  background: var(--accent-soft);
+}
+
+.copy-menu-label {
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.copy-menu-value {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .reasoning-wrap,
 .info-wrap {
   margin-bottom: 4px;
@@ -1280,6 +1370,146 @@ textarea:focus {
   white-space: pre-wrap;
 }
 
+/* ---------- Computer Use 权限请求卡片（结构化展示授权请求） ---------- */
+
+.perm-panel {
+  border: 1px solid #f1d9b5;
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: #fffaf1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.perm-panel.answered {
+  border-color: var(--border);
+  background: var(--bg-soft);
+}
+
+.perm-panel.answered.denied {
+  border-color: #f3c1c1;
+  background: #fff5f5;
+}
+
+.perm-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #92400e;
+}
+
+.perm-panel.answered .perm-head {
+  color: var(--text-soft);
+}
+
+.perm-panel.answered.denied .perm-head {
+  color: var(--err);
+}
+
+.perm-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.perm-status {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid #f1d9b5;
+  background: #fff;
+  color: #92400e;
+  white-space: nowrap;
+}
+
+.perm-panel.answered .perm-status {
+  border-color: #b6e3c4;
+  color: var(--ok);
+}
+
+.perm-panel.answered.denied .perm-status {
+  border-color: #f3c1c1;
+  color: var(--err);
+}
+
+.perm-fields {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.perm-field {
+  display: flex;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.perm-field dt {
+  margin: 0;
+  flex-shrink: 0;
+  color: var(--text-faint);
+  min-width: 70px;
+}
+
+.perm-field dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.perm-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.perm-choice {
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid #f1d9b5;
+  background: #fff;
+  color: #92400e;
+}
+
+.perm-choice:hover {
+  background: #fff1dc;
+  border-color: #e9be80;
+}
+
+.perm-choice.danger {
+  color: var(--err);
+  border-color: #f3c1c1;
+}
+
+.perm-choice.danger:hover {
+  background: #fde8e8;
+}
+
+.perm-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.perm-result-label {
+  color: var(--text-faint);
+}
+
+.perm-result-value {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .error-banner {
   font-size: 12px;
   color: var(--err);
@@ -1335,6 +1565,22 @@ textarea:focus {
 .icon-action:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.icon-action.active {
+  color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.icon-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.turn-toast {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
 .turn-duration {
@@ -2041,6 +2287,97 @@ textarea:focus {
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ---------- 已授权权限卡片折叠 ---------- */
+
+.perm-panel.answered.collapsed {
+  padding: 6px 10px;
+  gap: 0;
+}
+
+.perm-collapsed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  text-align: left;
+  color: var(--text-soft);
+}
+
+.perm-collapsed-row:hover {
+  background: transparent;
+  color: var(--text);
+}
+
+.perm-collapsed-row .perm-title {
+  flex: none;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.perm-collapsed-row .perm-status {
+  flex: none;
+}
+
+.perm-answer {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perm-chevron {
+  flex: none;
+  color: var(--text-faint);
+  display: inline-flex;
+}
+
+.perm-panel.answered.collapsed .perm-fields,
+.perm-panel.answered.collapsed .perm-result {
+  margin-top: 8px;
+}
+
+/* ---------- 产物列表删除 ---------- */
+
+.artifact-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.artifact-list-head h4 {
+  margin: 0;
+}
+
+.artifact-clear,
+.artifact-del {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-soft);
+}
+
+.artifact-clear:hover,
+.artifact-del:hover,
+.artifact-actions .artifact-del:hover {
+  background: #fde8e8;
+  border-color: #f3c1c1;
+  color: var(--err);
 }
 
 @media (max-width: 1100px) {

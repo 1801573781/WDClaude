@@ -247,6 +247,15 @@ def main():
     from wdclaude.bootstrap import ensure_first_run
     ensure_first_run(interactive=True)
 
+    # 启动自动执行 /init：生成/增量刷新项目工程树（.tree_cache.md），
+    # LLM 初始化时会自动把目录树注入系统上下文
+    from wdclaude.utility.project_init import auto_init_project, resolve_project_root
+    _auto_root = resolve_project_root()
+    print(f"[WDClaude] 正在准备项目工程树（自动 /init）: {_auto_root}")
+    # 完整展示 /init 输出（与手动执行 /init 一致）；Web UI 启动路径已同步
+    # 改为 silent=False，两者体验统一，不再静默等待
+    auto_init_project(_auto_root, silent=False)
+
     print()
     spinner_done, spinner_thread, spinner_lock = _start_spinner()
 

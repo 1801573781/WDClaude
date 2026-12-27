@@ -1,10 +1,26 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, ChevronDown, ChevronRight, Clock, Copy, MessageCircleQuestion } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  Database,
+  MessageCircleQuestion,
+  RefreshCw,
+  Share2,
+  ThumbsDown,
+  ThumbsUp,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
+import { Rest } from '../api/client'
 import AskUserPanel from './AskUserPanel'
 import ToolCard from './ToolCard'
 import type { AskUserItem, Turn, TurnItem } from '../lib/types'
+import { formatClock } from '../lib/time'
 import { useSessionStore } from '../stores/sessionStore'
 
 const NOISE_INFO_RE = /^(Thinking-\d+,\s*(开始|结束)时间[:：]|执行\s*\d+\s*个工具)/
@@ -77,11 +93,56 @@ function stepSummary(items: TurnItem[]): string {
   return parts.join(' · ') || '内容'
 }
 
-export default function TurnCard({ turn }: { turn: Turn }) {
+export default function TurnCard({
+  turn,
+  onRegenerate,
+}: {
+  turn: Turn
+  onRegenerate?: () => void
+}) {
   const [showInfo, setShowInfo] = useState(true)
   const [copied, setCopied] = useState(false)
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({})
+  const [speaking, setSpeaking] = useState(false)
+  const [savedMemory, setSavedMemory] = useState(false)
+  const [hintText, setHintText] = useState('')
+  const [feedback, setFeedback] = useState<string>('')
+  const hintTimer = useRef<number | null>(null)
+  const speakingRef = useRef(false)
   const answerQuestion = useSessionStore((s) => s.answerQuestion)
+  const conversationId = useSessionStore((s) => s.currentId)
+  const running = useSessionStore((s) => s.running)
+  const feedbackKey = `wd.feedback.${conversationId || 'local'}.${turn.index}`
+
+  // 按会话+轮次读取已保存的反馈（点赞/点踩）
+  useEffect(() => {
+    try {
+      setFeedback(window.localStorage.getItem(feedbackKey) || '')
+    } catch {
+      setFeedback('')
+    }
+  }, [feedbackKey])
+
+  // 卸载时停止仍在进行的语音朗读
+  speakingRef.current = speaking
+  useEffect(
+    () => () => {
+      if (speakingRef.current) {
+        try {
+          window.speechSynthesis?.cancel()
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [],
+  )
+
+  const flash = (text: string) => {
+    setHintText(text)
+    if (hintTimer.current) window.clearTimeout(hintTimer.current)
+    hintTimer.current = window.setTimeout(() => setHintText(''), 1800)
+  }
 
   // 步骤默认收起；仅展开当前仍在进行的最后一步（历史步骤不占屏）
   // 注意：归约器对 turn.items 是原地 push（可变更新），数组引用不变，
@@ -112,6 +173,15 @@ export default function TurnCard({ turn }: { turn: Turn }) {
   }
   const toggleStep = (group: StepGroup) => {
     setOpenSteps((prev) => ({ ...prev, [group.key]: !isStepOpen(group) }))
+  }
+  // 某一步的起止时间（毫秒精度，取事件时间戳）
+  const stepTimeOf = (step?: number): { start: string; end: string; range: string } => {
+    if (step === undefined) return { start: '', end: '', range: '' }
+    const record = turn.stepTimes?.[step]
+    const start = formatClock(record?.start)
+    const end = formatClock(record?.end)
+    const range = start && end && end !== start ? `${start} → ${end}` : start || end
+    return { start, end, range }
   }
 
   const doneMessage = (turn.doneMessage || '').trim()
@@ -187,6 +257,79 @@ export default function TurnCard({ turn }: { turn: Turn }) {
     }
   }
 
+  const applyFeedback = (choice: 'up' | 'down') => {
+    const next = feedback === choice ? '' : choice
+    setFeedback(next)
+    try {
+      if (next) window.localStorage.setItem(feedbackKey, next)
+      else window.localStorage.removeItem(feedbackKey)
+    } catch {
+      /* localStorage 不可用时仅状态生效 */
+    }
+    flash(next ? '感谢反馈' : '已取消反馈')
+  }
+
+  const toggleSpeak = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      flash('当前浏览器不支持语音朗读')
+      return
+    }
+    if (speaking) {
+      try {
+        window.speechSynthesis.cancel()
+      } catch {
+        /* ignore */
+      }
+      setSpeaking(false)
+      return
+    }
+    try {
+      window.speechSynthesis.cancel()
+      const utter = new SpeechSynthesisUtterance(bodyText)
+      utter.lang = 'zh-CN'
+      utter.onend = () => setSpeaking(false)
+      utter.onerror = () => setSpeaking(false)
+      window.speechSynthesis.speak(utter)
+      setSpeaking(true)
+    } catch {
+      setSpeaking(false)
+      flash('朗读失败')
+    }
+  }
+
+  const shareAnswer = async () => {
+    if (!bodyText) return
+    const nav = navigator as Navigator & {
+      share?: (data: { title?: string; text?: string }) => Promise<void>
+    }
+    if (typeof nav.share === 'function') {
+      try {
+        await nav.share({ title: 'WDClaude 回答', text: bodyText })
+        flash('已分享')
+        return
+      } catch {
+        /* 用户取消分享或不可用，退回复制 */
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(bodyText)
+      flash('已复制回答，可粘贴分享')
+    } catch {
+      flash('分享失败')
+    }
+  }
+
+  const saveToMemory = async () => {
+    if (!bodyText || savedMemory) return
+    try {
+      await Rest.memoryAdd(bodyText)
+      setSavedMemory(true)
+      flash('已存入记忆')
+    } catch {
+      flash('存入记忆失败')
+    }
+  }
+
   return (
     <div className="turn-card">
       <img className="turn-avatar" src="/logo.png" alt="WDClaude" />
@@ -194,21 +337,40 @@ export default function TurnCard({ turn }: { turn: Turn }) {
         <div className="step-stack">
           {groups.map((group, groupIdx) => (
             <div key={group.key} className="step-block">
-              <div className="step-row">
-                <button
-                  className="collapsible-head step-head"
-                  onClick={() => toggleStep(group)}
-                  title="展开/收起这一段执行过程"
-                >
-                  {isStepOpen(group) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <span>{group.step !== undefined ? `第 ${group.step} 轮` : '开头的说明'}</span>
-                  <span className="step-summary">{stepSummary(group.items)}</span>
-                </button>
-              </div>
-              {isStepOpen(group) && (
+              {group.step === undefined && group.items.every(isInfo) ? (
+                /* 纯系统提示（如命令结果）：直接平铺，不显示可折叠的步骤头 */
                 <div className="step-body">
                   {group.items.map((item, idx) => renderItem(item, idx))}
                 </div>
+              ) : (
+                <>
+                  <div className="step-row">
+                    <button
+                      className="collapsible-head step-head"
+                      onClick={() => toggleStep(group)}
+                      title="展开/收起这一段执行过程"
+                    >
+                      {isStepOpen(group) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>{group.step !== undefined ? `第 ${group.step} 轮` : '开头的说明'}</span>
+                      {group.step !== undefined && stepTimeOf(group.step).range && (
+                        <span
+                          className="step-time"
+                          title={`开始 ${stepTimeOf(group.step).start || '-'} / 结束 ${
+                            stepTimeOf(group.step).end || '-'
+                          }`}
+                        >
+                          {stepTimeOf(group.step).range}
+                        </span>
+                      )}
+                      <span className="step-summary">{stepSummary(group.items)}</span>
+                    </button>
+                  </div>
+                  {isStepOpen(group) && (
+                    <div className="step-body">
+                      {group.items.map((item, idx) => renderItem(item, idx))}
+                    </div>
+                  )}
+                </>
               )}
               {!isStepOpen(group) && groupIdx === groups.length - 1 && !finished && (
                 <div className="step-live">
@@ -300,12 +462,58 @@ export default function TurnCard({ turn }: { turn: Turn }) {
                 {copied ? <Check size={14} /> : <Copy size={14} />}
               </button>
             )}
+            {bodyText && finished && onRegenerate && (
+              <button
+                className="icon-action"
+                title="重新生成"
+                disabled={running}
+                onClick={onRegenerate}
+              >
+                <RefreshCw size={14} />
+              </button>
+            )}
+            {bodyText && (
+              <>
+                <button
+                  className={`icon-action${feedback === 'up' ? ' active' : ''}`}
+                  title="赞同"
+                  onClick={() => applyFeedback('up')}
+                >
+                  <ThumbsUp size={14} />
+                </button>
+                <button
+                  className={`icon-action${feedback === 'down' ? ' active' : ''}`}
+                  title="不赞同"
+                  onClick={() => applyFeedback('down')}
+                >
+                  <ThumbsDown size={14} />
+                </button>
+                <button
+                  className={`icon-action${speaking ? ' active' : ''}`}
+                  title={speaking ? '停止朗读' : '朗读'}
+                  onClick={toggleSpeak}
+                >
+                  {speaking ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                </button>
+                <button className="icon-action" title="分享" onClick={shareAnswer}>
+                  <Share2 size={14} />
+                </button>
+                <button
+                  className={`icon-action${savedMemory ? ' active' : ''}`}
+                  title={savedMemory ? '已存入记忆' : '存入记忆'}
+                  onClick={saveToMemory}
+                >
+                  <Database size={14} />
+                </button>
+              </>
+            )}
             {finished && seconds && (
               <span className="turn-duration">
                 <Clock size={12} />
                 {seconds}s
               </span>
             )}
+            {hintText && <span className="turn-toast">{hintText}</span>}
           </div>
         )}
       </div>

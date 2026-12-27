@@ -34,6 +34,10 @@ class LifecycleState(str, Enum):
 
 DEFAULT_LIFETIME_ROUNDS = -1   # multimodal.image_lifetime_rounds，-1 = 永不降级
 DEFAULT_EVICT_ON_PRESSURE = True  # multimodal.image_evict_on_context_pressure
+DEFAULT_CROP_LIFETIME_ROUNDS = 2  # multimodal.crop_image_lifetime_rounds，view_image 裁剪图短寿命
+DEFAULT_PRESSURE_KEEP_RECENT = 2  # multimodal.pressure_keep_recent_images，压力降级时保留的最近活跃图数
+PRESSURE_IMAGE_TOKENS = 1100      # 单张历史图像的粗估 token（与 query_loop 压力估算一致）
+PRESSURE_PLACEHOLDER_TOKENS = 40  # 降级占位符的粗估 token
 
 
 @dataclass
@@ -52,6 +56,8 @@ class ImageRecord:
     state: LifecycleState = LifecycleState.INJECT
     last_active_round: int = 0  # 最近一次 ACTIVE/REINJECT 的轮次号
     meta: dict = field(default_factory=dict)
+    source: str = "user"         # user（用户上传原图）| crop（view_image 裁剪/定位图）
+    lifetime_rounds: int = DEFAULT_LIFETIME_ROUNDS  # 本记录独立寿命，-1=永不策略性降级
 
     def placeholder_text(self) -> str:
         """降级占位符（5.3）：路径 + 尺寸 + 早期回复引用 + 恢复入口。"""
@@ -73,6 +79,16 @@ class DegradedSummary:
         return len(self.degraded)
 
 
+def _norm_path(path: str) -> str:
+    """路径规范化（正斜杠 + 小写），保证登记与重看的路径形态一致。
+
+    图像路径可能来自不同来源：注入走 meta["original_path"]（可能是反斜杠
+    原始路径），view_image 参数走正斜杠归一化路径。不统一就比对不上，会导致
+    重看（REINJECT）静默失效、降级记录永远匹配不到原图。
+    """
+    return str(path or "").replace("\\", "/").strip().lower()
+
+
 class ImageLifecycleManager:
     """native 模式图像生命周期管理器（每会话一个实例）。
 
@@ -89,19 +105,18 @@ class ImageLifecycleManager:
         *,
         lifetime_rounds: int = DEFAULT_LIFETIME_ROUNDS,
         evict_on_pressure: bool = DEFAULT_EVICT_ON_PRESSURE,
+        crop_lifetime_rounds: int = DEFAULT_CROP_LIFETIME_ROUNDS,
+        pressure_keep_recent: int = DEFAULT_PRESSURE_KEEP_RECENT,
     ) -> None:
         self.lifetime_rounds = lifetime_rounds
         self.evict_on_pressure = evict_on_pressure
+        self.crop_lifetime_rounds = int(crop_lifetime_rounds)
+        self.pressure_keep_recent = max(0, int(pressure_keep_recent))
         self._records: list[ImageRecord] = []
         self._round_counter = 0
         self._pressure_signal = False
+        self._pressure_free_tokens: int | None = None  # None=旧行为（全部历史降级）
         self._pending_inject_msg: int | None = None  # 注入当轮豁免标记（一次性）
-        self._degraded_by_pressure: set[int] = set()  # msg_index 集合
-        self.lifetime_rounds = lifetime_rounds
-        self.evict_on_pressure = evict_on_pressure
-        self._records: list[ImageRecord] = []
-        self._round_counter = 0
-        self._pressure_signal = False
         self._degraded_by_pressure: set[int] = set()  # msg_index 集合
 
     # ------------------------------------------------------------------
@@ -110,23 +125,39 @@ class ImageLifecycleManager:
     def advance_round(self) -> int:
         """推进一轮（每轮组装请求前调用一次），返回当前轮次号。"""
         self._round_counter += 1
-        # 策略性降级判定（5.4）：-1 永不；正整数 N = 注入 N 轮后降级
-        if self.lifetime_rounds > 0:
-            for rec in self._records:
-                if rec.state in (LifecycleState.ACTIVE, LifecycleState.INJECT):
-                    # "注入 N 轮后降级"：第 N 轮仍活跃，第 N+1 轮起降级（spec 5.3）
-                    if (self._round_counter - rec.last_active_round) > self.lifetime_rounds:
-                        rec.state = LifecycleState.DEGRADED
+        # 策略性降级判定（5.4）：每条记录按自己的寿命判断（原图默认 -1 永不；
+        # view_image 裁剪图短寿命）。-1 或 0 = 永不策略性降级
+        for rec in self._records:
+            if rec.state not in (LifecycleState.ACTIVE, LifecycleState.INJECT):
+                continue
+            eff = int(rec.lifetime_rounds if rec.lifetime_rounds is not None else -1)
+            if eff > 0 and (self._round_counter - rec.last_active_round) > eff:
+                rec.state = LifecycleState.DEGRADED
         return self._round_counter
 
-    def set_context_pressure(self, pressure: bool) -> None:
-        """上下文水位信号（由 context_compressor 触发，5.4 生存性降级）。
+    def reset(self) -> None:
+        """清空登记与计数（新会话 / 上下文重置时调用）。"""
+        self._records.clear()
+        self._round_counter = 0
+        self._pressure_signal = False
+        self._pressure_free_tokens = None
+        self._pending_inject_msg = None
+        self._degraded_by_pressure.clear()
 
-        pressure=True 且 evict_on_pressure 时，下一轮视图组装中历史
-        图像段为第一优先牺牲品（可无损恢复，零真实信息损失）。
+    def set_context_pressure(self, pressure: bool, free_tokens: int | None = None) -> None:
+        """上下文水位信号（5.4 生存性降级）。
+
+        pressure=True 且 evict_on_pressure 时，下一轮视图组装按需降级历史
+        图像段（可无损恢复）。free_tokens 指定需要释放的估算 token 数：
+        - 给定整数（>=0）：从最旧的活跃历史图开始降级，达到目标即停，并保留
+          最近 pressure_keep_recent 张活跃图（只降到够用）
+        - None：旧行为，降级全部可牺牲的历史图像
         -1（永不策略性降级）不豁免此项。
         """
         self._pressure_signal = bool(pressure)
+        self._pressure_free_tokens = (
+            None if free_tokens is None else max(0, int(free_tokens))
+        )
 
     # ------------------------------------------------------------------
     # 登记
@@ -137,16 +168,27 @@ class ImageLifecycleManager:
         msg_index: int,
         part_index: int,
         dimensions: str,
+        source: str = "user",
     ) -> ImageRecord:
-        """登记注入轮图像（INJECT）并进入活跃期（ACTIVE）。"""
+        """登记注入轮图像（INJECT）并进入活跃期（ACTIVE）。
+
+        source 决定独立寿命：
+        - user：用户上传原图，继承全局 image_lifetime_rounds（默认 -1 永不）
+        - crop：view_image 工具产生的裁剪/定位图，使用 crop_lifetime_rounds
+          （默认 2，短寿命，降到够用前只在末尾附近打断缓存）
+        """
+        src = "crop" if str(source or "").strip().lower() == "crop" else "user"
+        life = self.crop_lifetime_rounds if src == "crop" else self.lifetime_rounds
         rec = ImageRecord(
-            path=str(path),
+            path=_norm_path(path),
             msg_index=msg_index,
             part_index=part_index,
             dimensions=dimensions or "unknown",
             injected_round=self._round_counter,
             state=LifecycleState.ACTIVE,
             last_active_round=self._round_counter,
+            source=src,
+            lifetime_rounds=int(life if life is not None else -1),
         )
         self._records.append(rec)
         self._degraded_by_pressure.discard(msg_index)
@@ -159,7 +201,7 @@ class ImageLifecycleManager:
         重看后重新计时（last_active_round 刷新为当前轮），再次进入活跃期。
         """
         for rec in self._records:
-            if rec.path == str(path) and rec.state == LifecycleState.DEGRADED:
+            if rec.path == _norm_path(path) and rec.state == LifecycleState.DEGRADED:
                 rec.state = LifecycleState.ACTIVE
                 rec.last_active_round = self._round_counter
                 self._degraded_by_pressure.discard(rec.msg_index)
@@ -176,23 +218,75 @@ class ImageLifecycleManager:
         - 策略性降级：advance_round 已标记 DEGRADED 的记录
         - 生存性降级：_pressure_signal 且 evict_on_pressure 时，历史
           图像段（非本轮注入）第一优先牺牲，标记 DEGRADED
-        - 图像段（type=image_url）替换为 {"type":"text","text":占位符}
+        - 图像段（type=image_url）按段下标精确替换为 {"type":"text","text":占位符}
+        - 无任何需替换的图像段时不复制消息列表（零开销快速路径，纯文本会话无感）
         """
         summary = DegradedSummary()
         if self._pressure_signal and self.evict_on_pressure:
-            for rec in self._records:
-                if rec.state in (LifecycleState.ACTIVE, LifecycleState.INJECT):
+            # 可牺牲候选：活跃的历史图（本轮注入的 pending 除外）
+            pending0 = self._pending_inject_msg
+            candidates = [
+                rec for rec in self._records
+                if rec.state in (LifecycleState.ACTIVE, LifecycleState.INJECT)
+                and not (pending0 is not None and rec.msg_index == pending0)
+            ]
+            candidates.sort(key=lambda r: (r.injected_round, r.msg_index, r.part_index))
+            if self._pressure_free_tokens is None:
+                # 旧行为：降级全部历史图像
+                for rec in candidates:
                     rec.state = LifecycleState.DEGRADED
                     self._degraded_by_pressure.add(rec.msg_index)
+            else:
+                # 只降到够用：保留最近 pressure_keep_recent 张活跃图，
+                # 从最旧的开始降，累计释放达到 free_tokens 即停
+                keep = self.pressure_keep_recent
+                droppable = candidates[:-keep] if keep > 0 and len(candidates) > keep else []
+                need = int(self._pressure_free_tokens)
+                freed = 0
+                for rec in droppable:
+                    rec.state = LifecycleState.DEGRADED
+                    self._degraded_by_pressure.add(rec.msg_index)
+                    freed += max(
+                        0, PRESSURE_IMAGE_TOKENS - PRESSURE_PLACEHOLDER_TOKENS
+                    )
+                    if freed >= need:
+                        break
+        elif not self._pressure_signal and self._degraded_by_pressure:
+            # 压力解除：恢复此前因「生存性降级」被替换的图像（可逆）
+            for rec in self._records:
+                if (
+                    rec.msg_index in self._degraded_by_pressure
+                    and rec.state == LifecycleState.DEGRADED
+                ):
+                    rec.state = LifecycleState.ACTIVE
+                    rec.last_active_round = self._round_counter
+            self._degraded_by_pressure.clear()
+
+        pending = self._pending_inject_msg
+        applicable = [
+            rec for rec in self._records
+            if rec.state == LifecycleState.DEGRADED
+            and not (pending is not None and rec.msg_index == pending)
+        ]
+        if not applicable:
+            for rec in self._records:
+                if rec.state in (
+                    LifecycleState.ACTIVE,
+                    LifecycleState.INJECT,
+                    LifecycleState.REINJECT,
+                ):
+                    summary.kept_active.append(rec.path)
+            self._pressure_signal = False
+            self._pressure_free_tokens = None
+            self._pending_inject_msg = None
+            return api_messages, summary
+
         view = copy.deepcopy(api_messages)
-        # 注入当轮豁免由 _pending_inject_msg 一次性标记实现（register_inject
-        # 后的首次 render_view 保证当轮请求可看图），下轮起正常参与降级
         for rec in self._records:
             if rec.state != LifecycleState.DEGRADED:
-                if rec.msg_index < len(view):
-                    summary.kept_active.append(rec.path)
+                summary.kept_active.append(rec.path)
                 continue
-            if self._pending_inject_msg is not None and rec.msg_index == self._pending_inject_msg:
+            if pending is not None and rec.msg_index == pending:
                 # 注入当轮豁免（保证当轮请求可看图）；下轮起正常参与降级
                 summary.kept_active.append(rec.path)
                 continue
@@ -202,15 +296,16 @@ class ImageLifecycleManager:
             content = msg.get("content")
             if not isinstance(content, list):
                 continue
-            for j, part in enumerate(content):
-                if isinstance(part, dict) and part.get("type") == "image_url":
-                    if j == rec.part_index or _part_image_url_matches(part, rec):
-                        content[j] = {
-                            "type": "text",
-                            "text": rec.placeholder_text(),
-                        }
+            if 0 <= rec.part_index < len(content):
+                part = content[rec.part_index]
+                if isinstance(part, dict) and part.get("type") in ("image_url", "input_image"):
+                    content[rec.part_index] = {
+                        "type": "text",
+                        "text": rec.placeholder_text(),
+                    }
             summary.degraded.append(rec.path)
         self._pressure_signal = False  # 消费一次性压力信号
+        self._pressure_free_tokens = None
         self._pending_inject_msg = None  # 豁免仅作用于注入后的首次组装
         return view, summary
 
@@ -222,8 +317,9 @@ class ImageLifecycleManager:
         return list(self._records)
 
     def record_for_path(self, path: str) -> ImageRecord | None:
+        target = _norm_path(path)
         for rec in self._records:
-            if rec.path == str(path):
+            if rec.path == target:
                 return rec
         return None
 
@@ -247,11 +343,6 @@ def _message_has_image(msg: dict) -> bool:
     if not isinstance(content, list):
         return False
     return any(isinstance(p, dict) and p.get("type") == _IMAGE_URL_PATTERN for p in content)
-
-
-def _part_image_url_matches(part: dict, rec: ImageRecord) -> bool:
-    """比对图像段与登记项（data URL 无法含路径，按段下标+消息锚点匹配）。"""
-    return True  # 段下标已由 rec.part_index 定位，此处恒真（保持接口对称）
 
 
 # ----------------------------------------------------------------------

@@ -26,10 +26,50 @@ interface SessionState {
   sendMessage: (text: string) => Promise<void>
   interrupt: () => Promise<void>
   answerQuestion: (requestId: string, answer: string) => Promise<void>
+  runCommand: (command: string, argument?: string) => Promise<any>
+  runSlashCommand: (text: string) => Promise<boolean>
+  removeArtifact: (path: string) => Promise<void>
+  clearArtifacts: () => Promise<void>
 }
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 产物路径的规范化去重键（大小写不敏感、统一正斜杠）。 */
+function artifactKey(path: any): string {
+  const text = String(path ?? '').trim()
+  if (!text) return ''
+  return text.replace(/\\/g, '/').toLowerCase()
+}
+
+/** 从产物列表移除（payload.all=true 清空全部；否则按 path/paths 匹配移除）。 */
+function dropArtifacts(list: any[], payload: any): any[] {
+  if (payload?.all) return []
+  const keys = new Set<string>()
+  const single = artifactKey(payload?.path)
+  if (single) keys.add(single)
+  for (const p of Array.isArray(payload?.paths) ? payload.paths : []) {
+    const k = artifactKey(p)
+    if (k) keys.add(k)
+  }
+  if (keys.size === 0) return list
+  return list.filter((item) => !keys.has(artifactKey(item?.path)))
+}
+
+/** 按路径合并产物列表：已存在则原地更新，不存在才追加（保持原顺序）。 */
+function mergeArtifact(list: any[], artifact: any): any[] {
+  const key = artifactKey(artifact?.path)
+  const next = [...list]
+  if (key) {
+    const index = next.findIndex((item) => artifactKey(item?.path) === key)
+    if (index >= 0) {
+      next[index] = { ...next[index], ...artifact }
+      return next
+    }
+  }
+  next.push(artifact)
+  return next
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({
@@ -82,9 +122,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         const rebuilt = rebuildTranscript(events)
         history.push(...rebuilt.messages)
         rebuiltTurns = rebuilt.turns
-        rebuiltArtifacts = events
-          .filter((ev: any) => ev?.type === 'artifact' && ev?.payload)
-          .map((ev: any) => ev.payload)
+        for (const ev of events) {
+          if (ev?.type === 'artifact' && ev?.payload) {
+            rebuiltArtifacts = mergeArtifact(rebuiltArtifacts, ev.payload)
+          } else if (ev?.type === 'artifact_removed' && ev?.payload) {
+            rebuiltArtifacts = dropArtifacts(rebuiltArtifacts, ev.payload)
+          }
+        }
       }
     } catch (error: any) {
       // 401 表示登录态已失效：直接回到登录页，不再建立 WebSocket
@@ -107,7 +151,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           })
         }
         if (rebuiltArtifacts.length === 0 && Array.isArray(conversation.artifacts)) {
-          rebuiltArtifacts = conversation.artifacts
+          // 旧会话记录里可能已存了同路径的重复产物，展示前再按路径合并一次
+          rebuiltArtifacts = conversation.artifacts.reduce(
+            (acc: any[], item: any) => mergeArtifact(acc, item),
+            [] as any[],
+          )
         }
       } catch {
         /* 会话记录读取失败不阻塞连接 */
@@ -148,7 +196,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
       if (event.type === 'artifact') {
         const artifact = event.payload || {}
-        set({ artifacts: [...state.artifacts, artifact] })
+        // 同一路径只保留一条（原地修改类工具有效刷新列表项，不再堆出重复行）
+        set({ artifacts: mergeArtifact(state.artifacts, artifact) })
       }
       if (event.type === 'ask_user') {
         // 等待用户回答：归约器会把提问挂到 turn 上并置 waitingUser。
@@ -256,6 +305,71 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ turns, status: get().running ? 'running' : 'idle' })
     try {
       await Rest.interrupt(id)
+    } catch {
+      /* 忽略 */
+    }
+  },
+
+  runCommand: async (command: string, argument = '') => {
+    const id = get().currentId
+    if (!id) return null
+    try {
+      const result = await Rest.runCommand(id, command, argument)
+      get().socket?.refresh()
+      return result
+    } catch (error: any) {
+      set({
+        turns: applyEvent([...get().turns], {
+          type: 'error',
+          payload: { message: error?.message || '命令执行失败' },
+        }),
+      })
+      return null
+    }
+  },
+
+  /** 输入框斜杠命令：命中已注册命令则走命令通道（不必发给 LLM），未命中返回 false。 */
+  runSlashCommand: async (text: string) => {
+    const raw = text.trim()
+    if (!raw.startsWith('/')) return false
+    let names: string[] = []
+    try {
+      const data = await Rest.commands()
+      names = Array.isArray(data?.commands) ? data.commands : []
+    } catch {
+      names = []
+    }
+    // 先长后短匹配，避免 "/new session" 被 "/new" 截断（与后端分发器一致）
+    const sorted = [...names].filter(Boolean).sort((a, b) => b.length - a.length)
+    for (const name of sorted) {
+      if (raw === name || raw.startsWith(`${name} `)) {
+        const argument = raw === name ? '' : raw.slice(name.length).trim()
+        await get().runCommand(name, argument)
+        return true
+      }
+    }
+    return false
+  },
+
+  /** 移除单条产物记录（仅列表记录，不删除磁盘文件）。 */
+  removeArtifact: async (path: string) => {
+    const id = get().currentId
+    if (!id || !path) return
+    try {
+      await Rest.removeArtifact(id, path)
+      set({ artifacts: dropArtifacts(get().artifacts, { path }) })
+    } catch {
+      /* 失败保持列表不变，等待服务端事件同步 */
+    }
+  },
+
+  /** 清空全部产物记录（仅列表记录，不删除磁盘文件）。 */
+  clearArtifacts: async () => {
+    const id = get().currentId
+    if (!id) return
+    try {
+      await Rest.clearArtifacts(id)
+      set({ artifacts: [] })
     } catch {
       /* 忽略 */
     }

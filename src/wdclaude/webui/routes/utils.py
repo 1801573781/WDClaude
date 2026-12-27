@@ -40,17 +40,31 @@ async def health() -> Any:
 
 @router.get("/utils/commands")
 async def list_commands() -> Any:
-    """已注册斜杠命令清单。"""
+    """斜杠命令清单（扫描 .wdclaude/commands 的 .md 命令 + 全部内置命令）。"""
 
     names: List[str] = []
     try:
-        from ...command.registry import registry  # type: ignore
+        from ...command.scanner import CommandScanner
+        from ...paths import paths as _paths
 
-        if hasattr(registry, "list_command_names"):
-            names = list(registry.list_command_names())
+        scanner = CommandScanner(_paths.code_project)
+        scanned = scanner.scan()
+        names = list(scanned.list_command_names())
     except Exception:  # noqa: BLE001
         names = []
-    return ok({"commands": names, "total": len(names)})
+    try:
+        from ...command.builtin import BUILTIN_COMMAND_NAMES
+    except Exception:  # noqa: BLE001
+        BUILTIN_COMMAND_NAMES = [  # type: ignore
+            "/new session", "/mem", "/bug", "/cs", "/tokens", "/help",
+            "/init", "/computer", "/test", "/proj_root", "/t", "/ss",
+            "/save", "/h2m", "/cls", "/opsx", "/quit", "/exit",
+        ]
+    merged: List[str] = []
+    for name in list(BUILTIN_COMMAND_NAMES) + list(names):
+        if name and name not in merged:
+            merged.append(name)
+    return ok({"commands": merged, "registered": names, "total": len(merged)})
 
 
 @router.get("/utils/skills")

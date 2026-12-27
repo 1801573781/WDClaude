@@ -9,6 +9,7 @@ from datetime import datetime
 from wdclaude.paths import paths as _paths
 from wdclaude.utility.config_loader import global_cfg
 from wdclaude.utility.file_tool import file_append
+from wdclaude.message import content as _content_mod
 
 
 class SessionLog:
@@ -374,6 +375,8 @@ class SessionLog:
 
             if "role" in item:
                 content = item.get("content", "")
+                if _content_mod.is_content_array(content):
+                    content = _content_mod.text_of(content)
                 role = item["role"]
                 # file_view 工具执行结果截断，保留 path 参数
                 if role == "system" and isinstance(content, str) and content.startswith("[file_view] 工具执行结果"):
@@ -459,6 +462,8 @@ class SessionLog:
         if "role" in item:
             role = item["role"]
             content = item.get("content", "")
+            if _content_mod.is_content_array(content):
+                content = _content_mod.text_of(content)
             if role == "system" and isinstance(content, str) and content.startswith("[file_view] 工具执行结果"):
                 path_str = f'\npath = "{self._last_file_view_path}"\n' if self._last_file_view_path else ""
                 content = f"[file_view] {path_str}工具执行结果：略。"
@@ -543,6 +548,10 @@ class SessionLog:
 
 
     def log_llm_req(self, req_dict):
+        # 多模态消息（content 为数组、含 base64 图像段）落日志前统一转文本视图：
+        # 图像段记占位符，既避免 base64 撑爆 HTML/MD 日志，也让去重哈希稳定
+        if isinstance(req_dict, list):
+            req_dict = _content_mod.messages_cost_text(req_dict)
         # 去重：只记录该 Turn 新增的 api_messages（与上一 Turn 的 diff）
         deduped = self._deduplicate_msg_list(req_dict)
         self.log_dict_info(deduped)
@@ -592,6 +601,10 @@ class SessionLog:
 
 
     def log_tool_result(self, tool_name, result):
+        # 多模态工具结果（content 为数组）落日志时统一转纯文本（图像记占位符）
+        if isinstance(result, dict) and _content_mod.is_content_array(result.get("content")):
+            result = dict(result)
+            result["content"] = _content_mod.text_of(result.get("content"))
         dict_info = {
             "tool_name": tool_name,
             "exec_result": result
@@ -980,6 +993,15 @@ class SessionLog:
                         "[AskUserQuestion] 工具执行结果",
                         "[web_search] 工具执行结果",
                         "[get_file_context] 工具执行结果",
+                        "[todowrite] 工具执行结果",
+                        # Computer Use 提供者工具统一以 [<tool_name>] [ERROR:...] 或
+                        # [<tool_name>] 工具执行结果 形态返回（provider._result/_err）
+                        "[cua_list_windows]", "[cua_observe]", "[cua_query_elements]",
+                        "[cua_wait_for]", "[cua_invoke]", "[cua_set_value]",
+                        "[cua_toggle]", "[cua_select]", "[cua_scroll]",
+                        "[cua_click]", "[cua_type_text]", "[cua_key]",
+                        "[cua_activate]", "[cua_move_resize]", "[cua_launch_app]",
+                        "[cua_summary]", "[cua_auth_status]",
                     )
                     if isinstance(content, str) and content.startswith(_tool_result_prefixes):
                         new_section = "tool_result"
@@ -1634,6 +1656,11 @@ class SessionLog:
         if "role" in item:
             role = item["role"]
             content = item.get("content", "")
+            # 多模态工具结果（如 Computer Use 观察结果）的 content 为内容数组，
+            # 落日志前统一转纯文本（图像段记占位符），否则下方 "\n".join(lines) 抛
+            # TypeError: sequence item N: expected str instance, list found
+            if _content_mod.is_content_array(content):
+                content = _content_mod.text_of(content)
             # 对 file_view 工具执行结果进行截断，避免日志过大，保留 path 参数
             if role == "system" and isinstance(content, str) and content.startswith("[file_view] 工具执行结果"):
                 path_str = f'\npath = "{self._last_file_view_path}"\n' if self._last_file_view_path else ""

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, PanelLeftOpen, PanelRight } from 'lucide-react'
+import { Check, Copy, PanelLeftOpen, PanelRight, Plus } from 'lucide-react'
 import { Rest } from '../api/client'
 import Composer from '../components/Composer'
 import SessionList from '../components/SessionList'
 import SettingsModal, { type DirSettings } from '../components/SettingsModal'
 import TurnCard from '../components/TurnCard'
 import Workbench from '../components/Workbench'
+import { formatClock } from '../lib/time'
+import type { ChatMessage, Turn } from '../lib/types'
 import { useSessionStore } from '../stores/sessionStore'
 import LoginPage from './LoginPage'
 
@@ -233,6 +235,8 @@ export default function App() {
     deleteConversation,
     sendMessage,
     interrupt,
+    runCommand,
+    runSlashCommand,
   } = useSessionStore()
 
   // 登录态失效（Token 过期或被服务端重启作废）：直接回到登录页
@@ -335,9 +339,14 @@ export default function App() {
 
   // 空态从场景胶囊进入时，自动把场景名作为技能触发词拼到消息最前面，
   // 让后端按对应 Skill 执行；进入会话后按用户原文发送。
-  const submitText = (text: string) => {
+  const submitText = async (text: string) => {
     const value = text.trim()
     if (!value) return
+    // 斜杠命令：命中已注册/内置命令时走命令通道（/new session、/mem 等），不发给 LLM
+    if (value.startsWith('/') && !running) {
+      const handled = await runSlashCommand(value)
+      if (handled) return
+    }
     if (!settingsReady) {
       // 需求 6：未设置编码项目目录与 workspace 前不允许做任何事
       setShowSettings(true)
@@ -346,16 +355,42 @@ export default function App() {
     void sendMessage(isEmpty ? `${activeCategory.label}：${value}` : value)
   }
 
-  // 交织渲染：用户消息与助手回合按顺序交替
+  // 交织渲染：用户消息与助手回合合并成一条时间线按先后顺序渲染。
+  // 不能再按下标配对 messages[i] + turns[i]：会话里可能存在不属于任何用户消息的
+  // 孤儿回合（例如 /new session 等命令产生的提示），此时 turns 比 messages 多，
+  // 按索引配对会让每个用户气泡都配上错位的助手回复。
+  type TimelineEntry =
+    | { kind: 'message'; ts: string; order: number; message: ChatMessage }
+    | { kind: 'turn'; ts: string; order: number; turn: Turn }
+
+  const timeline: TimelineEntry[] = []
+  for (const message of messages) {
+    timeline.push({ kind: 'message', ts: message.ts || '', order: 0, message })
+  }
+  for (const turn of turns) {
+    timeline.push({ kind: 'turn', ts: turn.startedAt || '', order: 1, turn })
+  }
+  // 同一时间戳时消息排在回合之前（两者来自同一个 turn_start 事件，需要稳定次序）
+  timeline.sort((a, b) => {
+    if (a.ts !== b.ts) return a.ts < b.ts ? -1 : 1
+    return a.order - b.order
+  })
+
   const rows: React.ReactNode[] = []
-  const maxLen = Math.max(messages.length, turns.length)
-  for (let i = 0; i < maxLen; i += 1) {
-    const message = messages[i]
-    if (message) {
+  let lastUserText = ''
+  for (const entry of timeline) {
+    if (entry.kind === 'message') {
+      const message = entry.message
       if (message.role === 'user') {
+        lastUserText = message.content
         rows.push(
           <div className="user-row" key={message.id}>
             <div className="user-wrap">
+              {message.ts && (
+                <span className="user-time" title={message.ts}>
+                  {formatClock(message.ts)}
+                </span>
+              )}
               <div className="user-bubble">{message.content}</div>
               <button
                 className="icon-action user-copy"
@@ -374,9 +409,17 @@ export default function App() {
           </div>,
         )
       }
+      continue
     }
-    const turn = turns[i]
-    if (turn) rows.push(<TurnCard key={turn.id} turn={turn} />)
+    const turn = entry.turn
+    const promptText = lastUserText
+    rows.push(
+      <TurnCard
+        key={turn.id}
+        turn={turn}
+        onRegenerate={promptText ? () => void submitText(promptText) : undefined}
+      />,
+    )
   }
 
   return (
@@ -440,6 +483,15 @@ export default function App() {
               {statusLabel}
             </span>
             <span className="spacer" />
+            <button
+              className="new-session-btn"
+              title="开启新 Session：清空模型上下文（界面历史、记忆与日志文件保留）"
+              disabled={!currentId || running}
+              onClick={() => void runCommand('/new', 'session')}
+            >
+              <Plus size={14} />
+              New Session
+            </button>
             <button
               className={`ghost ${showWorkbench ? 'active' : ''}`}
               onClick={() => setShowWorkbench((v) => !v)}

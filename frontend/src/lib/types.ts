@@ -38,6 +38,8 @@ export interface Turn {
   errors: string[]
   /** 引擎内部轮次（Thinking-N 的 N），用于把同一轮的思考/工具归到一步 */
   loopTurn?: number
+  /** 每步（引擎轮次 N）的起止时间，键为步号 */
+  stepTimes?: Record<number, { start?: string; end?: string }>
   /** 是否正在等待模型响应（thinking_start 与 thinking_end 之间） */
   thinking?: boolean
   /** 正在等待用户回答问题 */

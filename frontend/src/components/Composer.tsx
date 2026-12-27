@@ -16,6 +16,7 @@ interface Props {
 interface Attachment {
   id: string
   name: string
+  displayName: string
   path: string
   size: number
   kind: 'image' | 'other'
@@ -23,6 +24,28 @@ interface Attachment {
 
 const DEFAULT_PLACEHOLDER = '给 WDClaude 发送消息，Enter 发送，Shift+Enter 换行，输入 / 调用命令'
 const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
+
+/** 同名附件统一编号：只有一个时保持原名，出现多个同名文件时按 image1.png、image2.png … 区分展示。 */
+function renumberDisplayNames(items: Attachment[]): Attachment[] {
+  const groups = new Map<string, number>()
+  for (const item of items) {
+    const key = item.name.toLowerCase()
+    groups.set(key, (groups.get(key) || 0) + 1)
+  }
+  const counters = new Map<string, number>()
+  return items.map((item) => {
+    const key = item.name.toLowerCase()
+    if ((groups.get(key) || 0) === 1) {
+      return item.displayName === item.name ? item : { ...item, displayName: item.name }
+    }
+    const index = (counters.get(key) || 0) + 1
+    counters.set(key, index)
+    const dot = item.name.lastIndexOf('.')
+    const base = dot > 0 ? item.name.slice(0, dot) : item.name
+    const ext = dot > 0 ? item.name.slice(dot) : ''
+    return { ...item, displayName: `${base}${index}${ext}` }
+  })
+}
 
 export default function Composer({
   value,
@@ -53,12 +76,14 @@ export default function Composer({
     for (const file of list) {
       try {
         const result = await Rest.uploadFile(file)
+        const name = result.name || file.name
         added.push({
           id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          name: result.name || file.name,
+          name,
+          displayName: name,
           path: result.path,
           size: result.size,
-          kind: IMAGE_NAME_RE.test(result.name || file.name) ? 'image' : 'other',
+          kind: IMAGE_NAME_RE.test(name) ? 'image' : 'other',
         })
       } catch (error: any) {
         failures.push(`${file.name}：${error?.message || '上传失败'}`)
@@ -66,7 +91,7 @@ export default function Composer({
     }
     setUploading('')
     if (added.length > 0) {
-      setAttachments((prev) => [...prev, ...added])
+      setAttachments((prev) => renumberDisplayNames([...prev, ...added]))
       window.setTimeout(() => ref.current?.focus(), 0)
     }
     if (failures.length > 0) {
@@ -75,7 +100,7 @@ export default function Composer({
   }
 
   const removeAttachment = (id: string) => {
-    setAttachments((prev) => prev.filter((item) => item.id !== id))
+    setAttachments((prev) => renumberDisplayNames(prev.filter((item) => item.id !== id)))
   }
 
   /** 把附件路径拼到消息文本末尾（保持与原有「路径写入消息」的后端契约一致）。 */
@@ -93,12 +118,16 @@ export default function Composer({
     return `${size} B`
   }
 
+  // 斜杠命令补全：输入以 / 开头且尚未输入参数时，列出所有前缀匹配的命令
+  // （包含 "/new session"、"/mem show" 这类含空格的命令）
   const hint = useMemo(() => {
     const trimmed = value.trimStart()
-    if (trimmed.startsWith('/') && !trimmed.includes(' ')) {
-      return commands.filter((c) => c.startsWith(trimmed)).slice(0, 8)
-    }
-    return []
+    if (!trimmed.startsWith('/')) return []
+    const query = trimmed.toLowerCase()
+    const matched = commands.filter((c) => c.toLowerCase().startsWith(query))
+    // 精确命中某条命令且后面已经跟了空格时不再弹出（用户已在输入参数）
+    if (matched.length === 1 && matched[0].toLowerCase() === query) return []
+    return matched.slice(0, 12)
   }, [value, commands])
 
   useEffect(() => {
@@ -216,7 +245,7 @@ export default function Composer({
                     <img
                       className="attach-thumb"
                       src={Rest.artifactDownloadUrl(item.path)}
-                      alt={item.name}
+                      alt={item.displayName}
                     />
                   ) : (
                     <span className="attach-icon">
@@ -224,7 +253,7 @@ export default function Composer({
                     </span>
                   )}
                   <span className="attach-meta">
-                    <span className="attach-name">{item.name}</span>
+                    <span className="attach-name">{item.displayName}</span>
                     <span className="attach-size">{formatSize(item.size)}</span>
                   </span>
                   <button
@@ -244,8 +273,8 @@ export default function Composer({
 
           {preview && (
             <div className="attach-preview" onClick={() => setPreview(null)}>
-              <img src={Rest.artifactDownloadUrl(preview.path)} alt={preview.name} />
-              <div className="attach-preview-name">{preview.name}</div>
+              <img src={Rest.artifactDownloadUrl(preview.path)} alt={preview.displayName} />
+              <div className="attach-preview-name">{preview.displayName}</div>
             </div>
           )}
 

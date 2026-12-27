@@ -30,6 +30,30 @@ def _memory() -> Any:
         return None
 
 
+@router.post("/add")
+async def memory_add(request: Request) -> Any:
+    """把一段内容写入长期记忆（回答下方的「存入记忆」按钮使用）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    try:
+        body: Dict[str, Any] = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    content = str(body.get("content") or "").strip()
+    if not content:
+        return error("EMPTY_CONTENT", "记忆内容不能为空", status=400)
+    memory = await run_sync(_memory)
+    if memory is None:
+        return error("UNAVAILABLE", "记忆模块不可用", status=503)
+    add = getattr(memory, "add", None)
+    if not callable(add):
+        return error("UNSUPPORTED", "当前记忆后端不支持写入", status=400)
+    memory_id = await run_sync(add, "user", content, {"source": "webui"})
+    return ok({"id": memory_id, "saved": True})
+
+
 @router.get("/stats")
 async def memory_stats(request: Request) -> Any:
     """记忆概览（等价 /mem show 的结构化数据）。"""

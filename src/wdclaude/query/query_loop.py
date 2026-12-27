@@ -17,6 +17,7 @@ import hashlib
 from wdclaude.memory_ex.memory_interface import NoopMemory
 from wdclaude.utility.token_statistics import get_token_summary
 from wdclaude.utility.shutdown import shutdown_mgr
+from wdclaude.message import content as content_mod
 import copy
 
 logger = logging.getLogger(__name__)
@@ -68,8 +69,15 @@ class QueryLoop:
         # 斜杠命令上下文（None 表示普通对话模式）
         self._command_context = None
 
-        # 死循环熔断：记录上一轮的工具签名（连续两轮工具列表完全一致时强制终止）
+        # 死循环熔断：记录上一轮的工具签名 + 是否全被阻断（连续两轮一致才终止）
         self._last_tool_sig = None
+        # 连续「同签名 + 已阻断」的重试次数（仅在上一轮有失败/阻断时递增，成功则清零）
+        self._blocked_retry = 0
+        # 连续「同签名 + 上轮成功」的重复次数（宽容计数：先提醒再熔断）
+        self._repeat_sig_count = 0
+        self._turn_all_blocked = False
+        self._turn_blocked_count = 0
+        self._turn_total_count = 0
 
         # TodoWrite 有状态进度管理
         self._todo_manager = TodoManager()
@@ -87,6 +95,15 @@ class QueryLoop:
         self._vision_registry_failed = False
         # 会话级视觉能力说明是否已注入（4.6，仅首次多模态注入一次）
         self._vision_notice_injected = False
+        # native 模式：会话内是否已注入过原始图像段（决定是否启用生命周期视图）
+        self._native_images_active = False
+        # 上下文压力滞回状态（True=压力中）与最近一次降级提示签名（防刷屏）
+        self._ctx_pressure_active = False
+        self._last_degrade_sig = None
+        # 最近一次 API 返回的真实 prompt_tokens（用于上下文压力判断）
+        self._last_prompt_tokens = 0
+        # native 注入待登记元数据（图片路径 + 尺寸），由 _insert_b_message 消费
+        self._pending_native_meta: list = []
         # 输入分流 fail-fast 标志：现仅 view_image 工具级致命错误置位；
         # L1 意图分类与视觉提取失败均已改为规则降级（不终止用户输入）
         self._input_route_fatal = False
@@ -144,6 +161,7 @@ class QueryLoop:
         """
         if self.api_messages:
             self.api_messages.reset_context()
+            self._reset_native_image_state()
             logger.info("上下文已重置（保留系统提示词，清空对话历史）")
 
 
@@ -156,6 +174,7 @@ class QueryLoop:
         """
         # 1. 重置 api_messages（仅保留 system_prompt）
         self.api_messages.reset_context()
+        self._reset_native_image_state()
 
         # 2. 创建新的 SessionLog 实例
         self.session = SessionLog()
@@ -181,6 +200,15 @@ class QueryLoop:
             reset_session_counters()
         except Exception as e:
             logger.warning(f"重置 web 会话计数失败: {e}")
+
+        # 7. 清理 Computer Use 会话状态（session 授权 / ref 表 / 辅助进程）
+        try:
+            from wdclaude.llm_tool.registry import tool_registry
+            _cu_provider = tool_registry.get_provider_of("cua_observe")
+            if _cu_provider is not None and hasattr(_cu_provider, "end_session"):
+                _cu_provider.end_session()
+        except Exception as e:
+            logger.warning(f"清理 Computer Use 会话状态失败: {e}")
 
         logger.info("新 Session 已开启（上下文已重置，记忆保留）")
 
@@ -264,6 +292,23 @@ class QueryLoop:
         self._pending_retrieval_result = None  # 清空延迟召回日志缓存
         self._file_view_counts = {}  # 重置 file_view 重复查看计数器
         self._last_tool_sig = None  # 重置工具签名熔断器（跨 Query 不比对，防止误熔断）
+        self._blocked_retry = 0  # 重置阻断重试计数
+        self._repeat_sig_count = 0  # 重置同签名重复计数
+        self._pending_native_meta = []
+        if command_context:
+            # 斜杠命令会重置 api_messages，此前登记的原生图像已不在存储层
+            self._reset_native_image_state()
+
+        # Computer Use 单次任务步数预算：每个新 Query 重置一次
+        # （provider 是进程级单例，Web UI 新建会话不重启进程，若不在此重置，
+        #  上一个任务耗尽的步数会被无限继承，导致新对话一上手就 step_limit）
+        try:
+            from wdclaude.llm_tool.registry import tool_registry
+            _cu_provider = tool_registry.get_provider_of("cua_observe")
+            if _cu_provider is not None and hasattr(_cu_provider, "reset_step_budget"):
+                _cu_provider.reset_step_budget()
+        except Exception as e:
+            logger.warning(f"重置 Computer Use 步数预算失败: {e}")
 
         # 如果有斜杠命令上下文，用命令内容重置 api_messages
         self._command_context = command_context
@@ -310,7 +355,7 @@ class QueryLoop:
                 # ===== 优雅退出：流式等待期间被中断时断流退出 =====
                 # （break 经 with 上下文正常退出，Thinking 终端状态还原）
                 try:
-                    ai_response, is_truncated, reasoning_content, usage = chat_llm.chat_with_retry(self.api_messages.get_msg())  # noqa E501
+                    ai_response, is_truncated, reasoning_content, usage = chat_llm.chat_with_retry(self._api_messages_for_request())  # noqa E501
                 except KeyboardInterrupt:
                     shutdown_mgr.mark_interrupt()
                     self._print_info("[优雅退出] 收到中断请求，停止等待 LLM 响应")
@@ -325,6 +370,7 @@ class QueryLoop:
                 if usage:
                     cached = usage.get("cached_tokens", 0)
                     prompt_total = usage.get("prompt_tokens", 0)
+                    self._last_prompt_tokens = int(prompt_total or 0)
                     self.prompt_cache_hit += cached
                     self.prompt_cache_miss += (prompt_total - cached)
                     self.completion_tokens += usage.get("completion_tokens", 0)
@@ -535,6 +581,229 @@ class QueryLoop:
         vision_cfg = getattr(global_cfg, "vision", None)
         return getattr(vision_cfg, key, default) if vision_cfg is not None else default
 
+    def _multimodal_config(self, key: str, default):
+        """安全读取 multimodal 配置项（cascade/native 与生命周期参数）。"""
+        mm_cfg = getattr(global_cfg, "multimodal", None)
+        return getattr(mm_cfg, key, default) if mm_cfg is not None else default
+
+    def _multimodal_mode(self) -> str:
+        """当前多模态注入模式：'native' 或 'cascade'（非法值按 cascade）。"""
+        mode = str(self._multimodal_config("mode", "cascade") or "cascade").strip().lower()
+        return "native" if mode == "native" else "cascade"
+
+    def _insert_b_message(self, b_message):
+        """插入 B 消息并登记 native 图像生命周期（INJECT 锚点）。
+
+        native 模式下 b_message 是带图像段的消息 dict：插入后按段下标
+        登记到生命周期管理器（降级/重看锚点），并把会话标记为"已有原生图像"，
+        此后每轮请求都经视图层渲染（可降级、可恢复，存储层不变）。
+        """
+        if not self._vision_notice_injected:
+            self._vision_notice_injected = True
+            from wdclaude.vision.vision_extractor import SESSION_VISION_NOTICE
+            self.api_messages.insert_before_last_user(SESSION_VISION_NOTICE)
+
+        idx = self.api_messages.insert_before_last_user(b_message)
+        preview = ""
+        if isinstance(b_message, dict):
+            content = b_message.get("content")
+            preview = content_mod.text_of(content)[:80].replace("\n", " ")
+            if content_mod.is_content_array(content):
+                metas = self._pending_native_meta or []
+                self._pending_native_meta = []
+                self._native_images_active = True
+                try:
+                    from wdclaude.vision import get_vision_runtime
+                    runtime = get_vision_runtime()
+                    cursor = 0
+                    for i, part in enumerate(content):
+                        if isinstance(part, dict) and part.get("type") in ("image_url", "input_image"):
+                            path, dims = metas[cursor] if cursor < len(metas) else ("", "")
+                            cursor += 1
+                            runtime.lifecycle.register_inject(path, idx, i, dims)
+                except Exception as e:
+                    logger.warning(f"native 图像生命周期登记失败: {e}")
+        else:
+            preview = str(b_message)[:80].replace("\n", " ")
+        self.session.log_dict_info({
+            "role": "system",
+            "content": "[视觉输入] B 消息已注入（" + preview + "...）"
+        })
+
+    def _api_messages_for_request(self, *, advance: bool = True) -> list:
+        """组装本轮发给 LLM 的消息视图（native 图像生命周期在此生效）。
+
+        - 无原生图像：直接返回存储层消息（零开销，与纯文本会话完全等价）
+        - 有原生图像：推进轮次 -> 上下文压力检查 -> 视图层渲染（把应降级的
+          历史图像段替换为文本占位符）。存储层 api_messages 永不修改
+        """
+        msgs = self.api_messages.get_msg()
+        if not self._native_images_active:
+            return msgs
+        try:
+            from wdclaude.vision import get_vision_runtime
+            runtime = get_vision_runtime()
+        except Exception as e:
+            logger.warning(f"视觉运行时不可用，跳过图像生命周期: {e}")
+            return msgs
+        lc = runtime.lifecycle
+        if advance:
+            lc.advance_round()
+            # 生存性降级信号：上下文逼近模型窗口时置压力标记（带滞回，避免抖动）
+            # 窗口上限用 context_window_tokens（模型上下文窗口），不能用
+            # initial_max_tokens——后者是请求里的 max_tokens（单次输出上限），语义完全不同，
+            # 曾导致大会话里阈值被误判、每轮都触发图像降级。
+            try:
+                from wdclaude.memory_ex.context_compressor import _estimate_tokens
+                est = 0
+                for _m in msgs:
+                    _c = _m.get("content", "")
+                    if isinstance(_c, list):
+                        for _p in _c:
+                            if isinstance(_p, dict):
+                                if _p.get("type") in ("image_url", "input_image"):
+                                    est += 1100
+                                else:
+                                    est += _estimate_tokens(str(_p.get("text", "")))
+                    else:
+                        est += _estimate_tokens(str(_c))
+                # 有最近一次 API 返回的真实 prompt_tokens 时直接采用（比粗估准得多；
+                # 粗估仅在首轮尚无 usage 时兜底）
+                _real = int(getattr(self, "_last_prompt_tokens", 0) or 0)
+                if _real > 0:
+                    est = _real
+                limit = int(getattr(global_cfg.model_chat, "context_window_tokens", 256000) or 256000)
+                if est > limit * 0.9:
+                    self._ctx_pressure_active = True
+                elif est < limit * 0.75:
+                    self._ctx_pressure_active = False
+                if self._ctx_pressure_active:
+                    # 只降到够用：目标水位 80%，释放量 = 当前估算 - 目标水位
+                    target = int(limit * 0.8)
+                    free_tokens = max(0, int(est) - target)
+                    lc.set_context_pressure(True, free_tokens=free_tokens)
+            except Exception:
+                pass
+        try:
+            view, summary = lc.render_view(msgs)
+        except Exception as e:
+            logger.warning(f"图像生命周期视图渲染失败，使用原消息: {e}")
+            return msgs
+        # 只在降级集合发生变化时提示一次（此前每轮都会打印，造成刷屏）
+        sig = tuple(sorted(summary.degraded))
+        if sig and sig != getattr(self, "_last_degrade_sig", None):
+            self._print_info(
+                f"[视觉降级] {summary.count} 张历史图像已替换为文本占位（可用 view_image 恢复）"
+            )
+            self.session.log_dict_info({
+                "role": "system",
+                "content": f"[视觉降级] 历史图像段降级: {summary.degraded}"
+            })
+        self._last_degrade_sig = sig
+        return view
+
+    def _reset_native_image_state(self):
+        """重置 native 图像生命周期（新会话 / 上下文重置 / 新 Query 边界）。
+
+        仅在会话中确实注入过原生图像时才触碰视觉运行时，避免纯文本会话
+        因为一次重置就去装配视觉运行时（零侵入原则，D4）。
+        """
+        active = self._native_images_active
+        self._native_images_active = False
+        self._pending_native_meta = []
+        self._ctx_pressure_active = False
+        self._last_degrade_sig = None
+        if not active:
+            return
+        try:
+            from wdclaude.vision import get_vision_runtime
+            get_vision_runtime().lifecycle.reset()
+        except Exception:
+            pass
+
+    def _register_tool_result_images(self, msg_index: int, result_msg: dict, params: dict):
+        """登记工具结果中的图像段（native 模式 view_image 特写图）。"""
+        if not isinstance(result_msg, dict):
+            return
+        content = result_msg.get("content")
+        if not content_mod.is_content_array(content):
+            return
+        parts = [i for i, p in enumerate(content)
+                 if isinstance(p, dict) and p.get("type") in ("image_url", "input_image")]
+        if not parts:
+            return
+        self._native_images_active = True
+        try:
+            from wdclaude.vision import get_vision_runtime
+            runtime = get_vision_runtime()
+            path = str((params or {}).get("path", ""))
+            for i in parts:
+                try:
+                    runtime.lifecycle.register_inject(path, msg_index, i, "crop", source="crop")
+                except TypeError:
+                    runtime.lifecycle.register_inject(path, msg_index, i, "crop")
+        except Exception as e:
+            logger.warning(f"工具结果图像登记失败: {e}")
+
+    def _run_native_injection(self, media_paths: list, pure_image: bool):
+        """native 直连注入：预处理 -> 资产清单 + 图像段（不调视觉旁路模型）。
+
+        返回 (b_message_dict | None, summary)。b_message_dict 为
+        {"role":"user","content":[文本清单, 图像段...]}，由 _insert_b_message
+        插入 A 之前并登记生命周期。失败降级为 view_image 引导（不终止本轮）。
+        """
+        try:
+            from wdclaude.vision import get_vision_runtime
+            from wdclaude.vision.media_types import MediaKind
+            from wdclaude.vision.vision_client import VisionClient, VisionFatalError
+            from wdclaude.vision.vision_extractor import run_native_pipeline
+
+            runtime = get_vision_runtime()
+            assets, inventory = run_native_pipeline(
+                media_paths, runtime.registry, runtime.extractor,
+                pure_image=pure_image,
+            )
+            detail = str(getattr(runtime.extractor, "detail", "auto") or "auto")
+            handler = runtime.registry.handler_for(MediaKind.IMAGE)
+            parts: list = [{"type": "text", "text": inventory}]
+            metas: list = []
+            for asset in assets:
+                try:
+                    if handler is not None:
+                        part = handler.to_content_part(asset, detail=detail)
+                    else:
+                        part = VisionClient.image_content_part(asset.path, detail=detail)
+                except TypeError:
+                    part = VisionClient.image_content_part(asset.path, detail=detail)
+                if not isinstance(part, dict) or part.get("type") not in ("image_url", "input_image"):
+                    raise VisionFatalError(f"图像段构造失败: {asset.path}")
+                parts.append(part)
+                original = str(asset.meta.get("original_path", str(asset.path)))
+                metas.append((original, asset.dimensions))
+            msg = {"role": "user", "content": parts}
+            self._pending_native_meta = metas
+            summary = "; ".join(
+                f"{str(p).replace(chr(92), '/').rsplit('/', 1)[-1]} {d}".strip()
+                for p, d in metas
+            )
+            self._print_info(
+                f"[视觉输入] native 直连：{len(assets)} 张图像随消息直供主模型（不经旁路转述）"
+            )
+            self.session.log_dict_info({
+                "role": "system",
+                "content": f"[视觉输入] native 直连注入 {len(assets)} 张图像: {[p for p, _ in metas]}"
+            })
+            return msg, summary
+        except Exception as e:
+            self._print_info(f"[视觉输入] native 注入失败，降级为 view_image 引导（{e}）")
+            self.session.log_dict_info({"role": "system", "content": f"[视觉-降级] native 注入失败: {e}"})
+            self.api_messages.append_micro_info(
+                "system",
+                f"[视觉提示] 图像自动注入失败（{str(e)[:200]}）。"
+                f"如任务需要图像内容，请使用 view_image 工具逐张阅读: {', '.join(media_paths)}"
+            )
+            return None, ""
+
     def _route_input_references(self, query_text: str):
         """L0 检测 -> L1 意图分类 -> 按角色分岔（multimodal_spec 3.1 总流程）。
 
@@ -624,15 +893,21 @@ class QueryLoop:
         # 收集 requirement_doc 预读清单（召回后注入；operation_target 不预读）
         preread_paths = [r.path for r in intent.requirement_refs]
 
-        # media_input 触发视觉提取链路（4.1）
+        # media_input 触发视觉链路（4.1）：按 multimodal.mode 分派
+        # - cascade：视觉旁路模型转述成文本（B 为字符串）
+        # - native ：主模型直接看图（B 为带图像段的消息 dict）
         b_message = None
         b_summary = ""
         if intent.media_refs and self._vision_config("enabled", True):
-            # 视觉提取失败时内部已降级为 view_image 引导（不终止本轮）
-            b_message, b_summary = self._run_vision_extraction(
-                [r.path for r in intent.media_refs],
-                pure_image=not (resolved.clean_text or "").strip(),
-            )
+            media_paths = [r.path for r in intent.media_refs]
+            pure_image = not (resolved.clean_text or "").strip()
+            if self._multimodal_mode() == "native":
+                b_message, b_summary = self._run_native_injection(media_paths, pure_image)
+            else:
+                # 视觉提取失败时内部已降级为 view_image 引导（不终止本轮）
+                b_message, b_summary = self._run_vision_extraction(
+                    media_paths, pure_image=pure_image,
+                )
 
         # 召回查询 = A + summary + 引用角色清单（+ B 摘要，spec 3.1）
         recall_parts = [query_text]
@@ -724,6 +999,20 @@ class QueryLoop:
         完整内容仍可由主模型按需 file_view。
         """
         try:
+            # http(s) 网络地址不是本地文件：不能走 read_file 预读
+            # （否则必然「读取为空」并报预读失败），改为提示用 web_fetch
+            if str(path).lower().startswith(("http://", "https://")):
+                self.api_messages.append_micro_info(
+                    "system",
+                    f"[预读跳过] {path} 是网络地址，无法按本地文件预读；"
+                    f"如需阅读该网页，请用 web_fetch 工具抓取。",
+                )
+                self._print_info(f"[预读跳过] {path} 是网络地址，改用 web_fetch 提示")
+                self.session.log_dict_info({
+                    "role": "system",
+                    "content": f"[预读跳过] 网络地址不本地预读: {path}"
+                })
+                return
             from wdclaude.utility.file_tool import read_file
             max_lines = 500
             content = read_file(path, fallback="")
@@ -861,16 +1150,9 @@ class QueryLoop:
 
             # B 消息注入（B 前 A 后，4.7）：先插会话级视觉说明（4.6，仅一次）
             # 再插 B，两次 insert 均落在 A 之前，得到 [说明, B, A] 排布
+            # b_message 可为文本（cascade 转述）或消息 dict（native 带图像段）
             if b_message:
-                if not self._vision_notice_injected:
-                    self._vision_notice_injected = True
-                    from wdclaude.vision.vision_extractor import SESSION_VISION_NOTICE
-                    self.api_messages.insert_before_last_user(SESSION_VISION_NOTICE)
-                self.api_messages.insert_before_last_user(b_message)
-                self.session.log_dict_info({
-                    "role": "system",
-                    "content": "[视觉提取] B 消息已注入（" + b_message[:80].replace(chr(10), " ") + "...）"
-                })
+                self._insert_b_message(b_message)
 
             # 需求文档预读注入（spec 3.1：召回查询不含预读内容——recall_query
             # 已在分流时构建完毕；operation_target 不预读，杜绝"提到文件就预读"）
@@ -1160,8 +1442,8 @@ class QueryLoop:
             self._print_info(f"[追问 {self._no_tool_retry}/3] {prompt}")
 
         try:
-            # 构建临时消息列表（深拷贝，不污染正式对话历史）
-            temp_msgs = copy.deepcopy(self.api_messages.get_msg())
+            # 构建临时消息列表（视图层，不污染正式对话历史；不推进轮次）
+            temp_msgs = copy.deepcopy(self._api_messages_for_request(advance=False))
             temp_msgs.append({"role": "user", "content": prompt})
 
             ai_response, is_truncated, reasoning_content, usage = chat_llm.chat_with_retry(temp_msgs)
@@ -1377,22 +1659,85 @@ class QueryLoop:
                     bits.append(f"{k}={v}")
             # 大内容字段以内容哈希参与签名：仅当内容也完全一致时才判定重复，
             # 避免 LLM 修正 old/new 后对同一文件的合法重试被误熔断
-            for k in ("old", "new", "content"):
+            for k in ("old", "new", "content", "value"):
                 v = p.get(k)
                 if isinstance(v, str) and v:
                     digest = hashlib.md5(v.encode("utf-8")).hexdigest()[:8]
                     bits.append(f"{k}#{digest}")
+            # 其余标量参数（如 cua_* 的 window_id/ref/text）也纳入签名，
+            # 避免“参数不同但签名相同”造成的误熔断
+            for k in sorted(p.keys()):
+                if k in ("path", "command", "query", "question", "name", "intent",
+                         "sheet", "url", "limit", "offset", "max_results",
+                         "old", "new", "content", "value"):
+                    continue
+                v = p.get(k)
+                if isinstance(v, (str, int, float, bool)):
+                    bits.append(f"{k}={v}")
             return f"{t['llm_tool']}({','.join(bits)})"
 
         current_sig = "|".join(_sig_of(t) for t in exec_tools) if exec_tools else None
-        if current_sig is not None and current_sig == self._last_tool_sig:
-            self._print_info("[熔断] 检测到连续两轮调用完全相同的工具列表，强制终止以避免死循环")
-            self.session.log_dict_info({
-                "role": "system",
-                "content": f"[熔断] 连续两轮工具签名完全一致（{current_sig[:200]}），强制终止"
-            })
-            return ChatOrNot.QuitByNoneTool, []
-        self._last_tool_sig = current_sig
+        # 熔断判据：参数签名一致「且」上一轮工具全部被阻断（结果提示相同）才熔断。
+        # 现场：重复 create 同路径文件——首次成功、二次 [BLOCKED] 文件已存在，
+        # 结果完全不同（用户可见的反馈不同），不应判为死循环。真正死循环是
+        # 「参数相同 + 结果相同」（如重复 file_view 同一文件、空命令 bash 重复）。
+        # 唯一例外：上一轮全部被阻断（BLOCKED/ERROR）时，本轮的再次尝试允许一次，
+        # 由 _blocked_retry 计数上限 2 兜底，避免无限重试。
+        # 策略（宽容版）：
+        # - 上一轮被阻断：允许重试，超过 _blocked_retry 上限才熔断（原有逻辑）
+        # - 上一轮成功：先提醒「结果已在上下文」，最多容忍 2 次重复后熔断
+        #   （旧版第一次重复就硬杀，误伤"改完脚本重跑验证"等合理场景；
+        #    且熔断后用户说"继续"又能继续，说明硬杀并不能消除重复意图，
+        #    只会打断正常推进——所以先提醒让 LLM 自己收敛）
+        warn_repeat = False
+        warn_blocked_repeat = False
+        if current_sig is not None and self._last_tool_sig is not None:
+            prev_sig, prev_blocked = self._last_tool_sig
+            if current_sig == prev_sig:
+                if not prev_blocked:
+                    self._repeat_sig_count += 1
+                    if self._repeat_sig_count >= 3:
+                        self._print_info("[熔断] 连续多轮调用完全相同的工具列表且无新结果，强制终止以避免死循环")
+                        self.session.log_dict_info({
+                            "role": "system",
+                            "content": f"[熔断] 连续 {self._repeat_sig_count + 1} 轮工具签名完全一致（{current_sig[:200]}），强制终止"
+                        })
+                        return ChatOrNot.QuitByNoneTool, []
+                    warn_repeat = True
+                else:
+                    if self._blocked_retry > 2:
+                        self._print_info("[熔断] 连续多轮重复调用且均被阻断，强制终止以避免死循环")
+                        self.session.log_dict_info({
+                            "role": "system",
+                            "content": f"[熔断] 连续重复工具且均被阻断（{current_sig[:200]}），强制终止"
+                        })
+                        return ChatOrNot.QuitByNoneTool, []
+                    warn_blocked_repeat = True
+            else:
+                self._repeat_sig_count = 0
+        if warn_repeat:
+            reminder_text = (
+                "[系统提醒] 你本轮的工具调用与上一轮完全相同，而上一轮已经成功执行、"
+                "结果就在上下文中。重复执行不会产生新信息；若你刚修改了被调用的对象"
+                "（如脚本/文件）需要重跑验证则可以继续一次，否则请换个动作或输出 <done>。"
+            )
+            self.api_messages.append_micro_info("system", reminder_text)
+            self.session.log_dict_info({"role": "system", "content": reminder_text})
+            self._print_info("[重复提醒] 本轮工具调用与上一轮完全相同，已提示 LLM 避免空转")
+        if warn_blocked_repeat:
+            blocked_reminder = (
+                "[系统提醒] 你上一轮的工具调用完全一样且已被拒绝/报错，说明参数或前置条件不对。"
+                "请先看错误信息改参数（例如补全 window_id、换工具、重新观察窗口），"
+                "不要原样重发同一个调用。"
+            )
+            self.api_messages.append_micro_info("system", blocked_reminder)
+            self.session.log_dict_info({"role": "system", "content": blocked_reminder})
+            self._print_info("[重复提醒] 上一轮调用已失败且本轮完全相同，已提示 LLM 改参数")
+        self._last_tool_sig = (current_sig, False)  # 占位，执行后回填阻断标记
+        # 本轮工具执行统计：用于区分「首轮成功 / 重复阻断」并决定是否熔断
+        self._turn_all_blocked = True
+        self._turn_blocked_count = 0
+        self._turn_total_count = len(exec_tools)
 
         tool_exec_info = []
         fv_seen = set()  # 本轮已执行的 file_view 键（path/limit/offset），用于单轮去重
@@ -1517,7 +1862,20 @@ class QueryLoop:
                 if not blocked:
                     any_effective_tool = True
 
-                self._print_tool_result(t["llm_tool"], result_msg.get("content", ""), t["params"])  # 打印：工具执行结果
+                # 熔断判定用：判断本轮结果是否为「阻断/错误/空操作」（无进展）
+                _rtxt = ""
+                try:
+                    _rtxt = content_mod.text_of(result_msg.get("content", "")) if isinstance(result_msg, dict) else str(result_msg)
+                except Exception:
+                    _rtxt = str(result_msg)
+                _is_fail = blocked or _rtxt.startswith("[BLOCKED]") or _rtxt.startswith("[ERROR]") or \
+                    ("[BLOCKED]" in _rtxt[:60]) or ("[ERROR" in _rtxt[:60])
+                if _is_fail:
+                    self._turn_blocked_count += 1
+                else:
+                    self._turn_all_blocked = False
+
+                self._print_tool_result(t["llm_tool"], content_mod.text_of(result_msg.get("content", "")), t["params"])  # 打印：工具执行结果
                 self.session.log_tool_result(t["llm_tool"], result_msg)
 
                 # TodoWrite 执行后记录 todo 快照到会话日志
@@ -1525,7 +1883,11 @@ class QueryLoop:
                     self.session.log_todo_snapshot(self._todo_manager.get_display_data())
 
                 # 将 tool 的执行结果，append 到 api_messages
+                _msg_idx = len(self.api_messages.get_msg())
                 self.api_messages.append_tool_exec_result(result_msg)
+                # native 模式：工具结果里的图像段（view_image 特写）登记生命周期
+                if self._multimodal_mode() == "native":
+                    self._register_tool_result_images(_msg_idx, result_msg, t["params"])
 
                 # （file_view 重复查看检测已前移至工具执行前，见上方 blocked 防护逻辑）
 
@@ -1577,8 +1939,23 @@ class QueryLoop:
                 tool_exec_info.append({
                     "tool": t["llm_tool"],
                     "params": t["params"],
-                    "result": result_msg.get("content", "")[:500],  # 截断过长结果
+                    "result": content_mod.text_of(result_msg.get("content", ""))[:500],  # 截断过长结果
                 })
+
+        # ===== 回填熔断状态（在参数比较之后、返回之前）=====
+        # 记录本轮是否「全部工具都被阻断/报错」（无进展），供下一轮重复调用判定：
+        # - 本轮有任一工具成功 → 下一轮同签名不熔断（用户可见结果不同，非死循环）
+        # - 本轮全部被阻断 → 下一轮允许重试，但由 _blocked_retry 上限 2 兜底
+        if exec_tools:
+            _all_blocked = self._turn_all_blocked and self._turn_blocked_count > 0
+            self._last_tool_sig = (current_sig, _all_blocked)
+            if _all_blocked:
+                self._blocked_retry += 1
+            else:
+                self._blocked_retry = 0
+        else:
+            self._last_tool_sig = (current_sig, False)
+            self._blocked_retry = 0
 
         # ===== AskUserQuestion 后跳过 done 检测 =====
         # 如果本轮包含 AskUserQuestion，忽略同轮的 done 信号，强制继续下一轮

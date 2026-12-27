@@ -30,8 +30,15 @@ _AT_QUOTED = re.compile(r'@\s*"([^"\n]+)"')
 # 路径字符集：排除空白与常见中英文标点界定符，允许 CJK 与普通文件名字符
 _PATH_CHARS = r'[^\s，。；、！？）)】》」』"\'<>|*?]'
 
+# URL 合法字符集（仅 ASCII）：URL 边界必须止于非 URL 字符。
+# 此前用 [^\s<>"'] 会把中文标点（，。；）和后续中文正文一并吞进候选，
+# 例如「https://a/b，请阅读…」→ 候选变成「https://a/b，请阅读…」，
+# L1 模型只回显正确的 URL 段 → 与候选不匹配 → 被判「漏判」降级。
+_URL_CHARS = r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]"
+_URL_RE = re.compile(r'https?://' + _URL_CHARS + r'+', re.IGNORECASE)
+
 # @ 后跟 http(s) URL（显式引用远程图像）
-_AT_URL = re.compile(r'@\s*(https?://[^\s<>"\']+)', re.IGNORECASE)
+_AT_URL = re.compile(r'@\s*(https?://' + _URL_CHARS + r'+)', re.IGNORECASE)
 
 # @ 后跟裸 Windows 绝对路径（盘符开头，仅支持绝对路径，3.6）
 _AT_BARE = re.compile(r'@([A-Za-z]:[\\/]' + _PATH_CHARS + r'*)')
@@ -43,8 +50,8 @@ _ABS_WIN = re.compile(
 )
 
 # http(s) 图像 URL 候选（A 中原样保留，仅记录候选；长度上限由
-# remote_fetch 在真正下载/透传时校验）
-_URL_CANDIDATE = re.compile(r'(https?://[^\s<>"\']+)', re.IGNORECASE)
+# remote_fetch 在真正下载/透传时校验）。字符集与 _AT_URL 统一（ASCII）。
+_URL_CANDIDATE = _URL_RE
 
 # 默认文本/代码扩展名（裸文件名候选，"按 521.txt 修改"类）；
 # 媒体扩展名由调用方从 registry.media_extensions 动态传入合并（D10）

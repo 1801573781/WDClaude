@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from pathlib import Path
@@ -40,19 +41,19 @@ _ATTR_SEQ_LOOSE = r"""(?:[a-zA-Z_][\w-]*\s*=\s*["'][^"']*["']\s*)+"""
 
 _DSML_BAR = "[\uff5c|]"
 _DSML_MARK = r'<\s*/?\s*' + _DSML_BAR + r'{1,2}\s*DSML\s*' + _DSML_BAR + r'{1,2}\s*'
-# 任意 DSML 标记（包裹/闭合），用于残留清理
-_DSML_TAG_RE = re.compile(_DSML_MARK + r'[A-Za-z_][\w-]*\s*>', re.IGNORECASE)
+# 任意 DSML 标记（包裹/闭合，含带属性的 invoke），用于残留清理
+_DSML_TAG_RE = re.compile(_DSML_MARK + r'[A-Za-z_][\w-]*(?:\s[^<>]*?)?\s*/?>', re.IGNORECASE)
 # invoke 开标签：DSML 标记 + invoke name="tool_name" 属性
 _DSML_INVOKE_OPEN_RE = re.compile(
     _DSML_MARK + r'invoke\s*(?P<attrs>[^>]*)>', re.IGNORECASE)
 # invoke 块边界：invoke / calls / function_calls 的开或闭标签
 _DSML_BOUNDARY_RE = re.compile(
-    _DSML_MARK + r'(?:invoke|function_calls|calls)\s*>', re.IGNORECASE)
+    _DSML_MARK + r'(?:invoke|function_calls|calls)\b[^>]*>', re.IGNORECASE)
 # 参数块：<｜DSML｜ parameter name="key">值</｜DSML｜ parameter>
 # 或 <parameter name="key">值</parameter>（DSML 前缀可缺省）
 _DSML_PARAM_RE = re.compile(
     r'(?:' + _DSML_MARK + r'|<\s*)parameter\b(?P<attrs>[^>]*)>(?P<value>.*?)'
-    r'(?:' + _DSML_MARK + r'|<\s*/\s*)parameter\s*>',
+    r'(?:(?:' + _DSML_MARK + r'|<\s*/\s*)parameter\s*>|$)',
     re.DOTALL | re.IGNORECASE)
 
 
@@ -99,6 +100,13 @@ def _dsml_build_tool_xml(tag: str, params: dict) -> str:
     return f"<{tag} {attrs}/>" if attrs else f"<{tag}/>"
 
 
+def _dsml_build_generic_tool_xml(tag: str, params: dict) -> str:
+    """提供者工具（非内建，如 cua_*）归一化为通用逃逸标签（tool name= 形态）。"""
+    body = json.dumps(params or {}, ensure_ascii=False)
+    lt, gt = chr(60), chr(62)
+    return f'{lt}tool name="{_dsml_quote(tag)}"{gt}{body}{lt}/tool{gt}'
+
+
 def _normalize_dsml_tool_markup(response: str) -> str:
     """把 DSML 函数调用标记翻译为项目标准 XML 工具标签（parse_tools 入口预处理）。
 
@@ -120,7 +128,12 @@ def _normalize_dsml_tool_markup(response: str) -> str:
         attrs = m.group("attrs") or ""
         name = (_extract_attr_lenient(attrs, "name") or "").strip().strip('"').strip("'")
         tag = name.split(".")[-1].strip() if name else ""
-        if not tag or tag not in _ALL_XML_TAGS:
+        if not tag:
+            continue
+        # 内建 XML 工具 → 标准 XML；其它（提供者工具，如 cua_*）→ 通用逃逸标签
+        is_builtin_tag = tag in _ALL_XML_TAGS
+        is_provider_tag = (not is_builtin_tag) and _is_known_tool_name(tag)
+        if not is_builtin_tag and not is_provider_tag:
             continue
 
         body_start = m.end()
@@ -159,7 +172,10 @@ def _normalize_dsml_tool_markup(response: str) -> str:
                 value = _normalize_dsml_choices(value)
             params[pname] = value
 
-        replacements.append((m.start(), span_end, _dsml_build_tool_xml(tag, params)))
+        if is_builtin_tag:
+            replacements.append((m.start(), span_end, _dsml_build_tool_xml(tag, params)))
+        else:
+            replacements.append((m.start(), span_end, _dsml_build_generic_tool_xml(tag, params)))
 
     converted = response
     for start, end, new_text in sorted(replacements, reverse=True):
@@ -173,6 +189,22 @@ def _normalize_dsml_tool_markup(response: str) -> str:
 def normalize_dsml_tool_markup(response: str) -> str:
     """公开入口：供 query_loop 在写入消息历史前归一化 DSML 残留（wc-6）。"""
     return _normalize_dsml_tool_markup(response)
+
+
+def _is_known_tool_name(tag: str) -> bool:
+    """判断工具名是否为已注册提供者工具（用于 DSML / 通用逃逸标签翻译）。
+
+    注册表尚未 bootstrap（或测试环境）时，按 cua_ 前缀兜底识别 CU 工具。
+    """
+    if not tag:
+        return False
+    try:
+        from wdclaude.llm_tool.registry import tool_registry
+        if tool_registry.get_provider_of(tag) is not None:
+            return True
+    except Exception:
+        pass
+    return tag.startswith("cua_")
 
 
 def _extract_attr(attrs: str, name: str):
@@ -721,6 +753,97 @@ def _repair_square_bracket_tools(response: str):
     return None
 
 
+_GENERIC_TOOL_RE = re.compile(
+    r'<\s*tool\s+name\s*=\s*"(.*?)"\s*>([\s\S]*?)<\s*/\s*tool\s*>'
+)
+
+
+def _parse_generic_tool_tags(response: str):
+    """通用逃逸标签解析（Computer Use 解耦层，设计稿附录 D）。
+
+    形态：<tool name="cua_observe">{"window_id": 1024}</tool>
+    - 标签体为 JSON 对象（键值即 params）
+    - 解析后与内建工具产出同构条目 {"llm_tool": name, "params": {...}}
+    - 关闭 CU 时文本中不会出现该标签，本分支零影响
+
+    Returns:
+        (remaining_text, tools)；未命中返回 (response, [])
+    """
+    if not response or "<" not in response:
+        return response, []
+    if "name=" not in response:
+        return response, []
+
+    # 屏蔽容器工具正文：create/str_replace/bash 等正文里可能夹带示例文本
+    # （例如给提示词补文档时写入的 CU 调用示例）。正文不是模型发起的调用，
+    # 若不剔除，其中的逃逸标签会被当作真实工具调用（幻影调用现场）。
+    masked = re.sub(
+        r"<(create|str_replace|bash|done|todowrite)\b[^>]*>[\s\S]*?</\1>",
+        "",
+        response,
+        flags=re.IGNORECASE,
+    )
+    if masked != response:
+        response = masked
+        if "name=" not in response:
+            return response, []
+
+    tools = []
+    for m in _GENERIC_TOOL_RE.finditer(response):
+        name = (m.group(1) or "").strip()
+        body = (m.group(2) or "").strip()
+
+        # 畸形嵌套 name 归一化（现场：name 里又嵌了一层 name=...）：取最后一个
+        # 既是已知工具名的片段
+        if name and ("name=" in name or '"' in name or "\\" in name):
+            cand = re.findall(r'[A-Za-z_][\w-]*', name)
+            picked = ""
+            for c in reversed(cand):
+                if c in _ALL_XML_TAGS or _is_known_tool_name(c):
+                    picked = c
+                    break
+            name = picked or (cand[-1] if cand else name)
+        name = name.split(".")[-1].strip()
+        if not name:
+            continue
+
+        params = {}
+        if body:
+            try:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    params = parsed
+                elif isinstance(parsed, str):
+                    params = {"value": parsed}
+            except (json.JSONDecodeError, TypeError):
+                # JSON 体畸形：保留原始文本，稍后按工具类型映射到正确参数名
+                params = {"value": body}
+
+        # 通用逃逸标签包裹内建工具名时，还原为内建工具的标准参数名，
+        # 避免 bash 收到空 command（空命令被 BLOCKED，且签名相同触发熔断）
+        if name in _ALL_XML_TAGS:
+            if name == "bash" and "command" not in params:
+                raw_cmd = params.get("value", body)
+                raw_cmd = str(raw_cmd).strip()
+                lt_close = chr(60) + "/tool" + chr(62)
+                if raw_cmd.endswith(lt_close):
+                    raw_cmd = raw_cmd[:-len(lt_close)].rstrip()
+                params = {"command": raw_cmd}
+            elif name == "done" and "message" not in params:
+                params = {"message": params.get("value", body)}
+            elif name in ("create", "todowrite", "str_replace") and "value" in params:
+                params.setdefault("content", params.pop("value"))
+
+        tools.append({"llm_tool": name, "params": params})
+
+    if not tools:
+        return response, []
+
+    remaining = _GENERIC_TOOL_RE.sub("", response).strip()
+    remaining = re.sub(r'\n{3,}', '\n\n', remaining)
+    return remaining, tools
+
+
 def parse_tools(response: str, reasoning_content: str = ""):
     """
     按顺序解析 AI 响应中的 XML 工具调用。
@@ -762,6 +885,12 @@ def parse_tools(response: str, reasoning_content: str = ""):
         sq_result = _repair_square_bracket_tools(response)
         if sq_result is not None:
             remaining, tools = sq_result
+
+    # 兜底3.5：提供者工具通用逃逸标签 <tool name="...">JSON</tool>（CU 解耦层）
+    if not tools and response.strip():
+        generic_rem, generic_tools = _parse_generic_tool_tags(response)
+        if generic_tools:
+            remaining, tools = generic_rem, generic_tools
 
     # 兜底4：仍无工具，且额外提供了 reasoning_content（某些 LLM 将所有内容放在思考中）
     if not tools and reasoning_content:
@@ -1635,7 +1764,7 @@ def _guard_bash_delete(command: str) -> tuple[str | None, str]:
         return (
             "[BLOCKED] 检测到删除类命令（del/rmdir/rm 等），当前未设置 project_root"
             "（尚未执行 /init），且用户拒绝执行。"
-            "请先执行 /init [--proj_root <路径>] 设置 project_root。"
+            "请先执行 /init 设置 project_root。"
         ), ""
 
     # project_root 已设置：检查命令中的绝对路径是否越界
@@ -1907,6 +2036,17 @@ def execute_code_tool(tool):
         result = outcome.get("llm_text", "")
 
     else:
+        # ===== 提供者工具分发（Computer Use，默认关闭时不命中）=====
+        # 命中内建工具走上方原有路径（零改动）；命中提供者才进入提供者实现；
+        # 未命中仍返回今天的 "unknown llm_tool" 提示
+        try:
+            from wdclaude.llm_tool.registry import tool_registry
+            provider_result = tool_registry.execute(name, p)
+        except Exception as e:
+            provider_result = None
+            logger.warning(f"提供者分发异常 [{name}]: {e}")
+        if provider_result is not None:
+            return provider_result
         result = "unknown llm_tool"
 
     # AskUserQuestion 已经返回标准 dict 格式，直接透传

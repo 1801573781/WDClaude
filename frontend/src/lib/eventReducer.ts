@@ -38,11 +38,26 @@ export function emptyTurn(index: number): Turn {
   }
 }
 
-/** 保证最后一个回合存在且处于进行中。 */
-function ensureTurn(turns: Turn[]): Turn {
+/** 记录某一步（引擎轮次 N）的起止时间：首次写入 start，之后不断刷新 end。 */
+function touchStep(turn: Turn, step: number | undefined, ts?: string): void {
+  const key = Number(step || 0)
+  if (!Number.isFinite(key) || key <= 0) return
+  const iso = ts || new Date().toISOString()
+  if (!turn.stepTimes) turn.stepTimes = {}
+  const record = turn.stepTimes[key] || {}
+  if (!record.start) record.start = iso
+  record.end = iso
+  turn.stepTimes[key] = record
+}
+
+/** 保证最后一个回合存在且处于进行中。
+ *  ts 用于回放历史时把新建回合的开始时间对齐到事件时间戳（而不是“现在”），
+ *  否则由孤立提示产生的回合会被丢到时间线末尾，和用户消息排序时错位。 */
+function ensureTurn(turns: Turn[], ts?: string): Turn {
   const last = turns[turns.length - 1]
   if (!last || last.endedAt) {
     const turn = emptyTurn(turns.length + 1)
+    if (ts) turn.startedAt = ts
     turns.push(turn)
     return turn
   }
@@ -76,6 +91,18 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
             item.answer = item.answer || '（任务已结束，未收到回答）'
           }
         }
+        // 收尾：最后一步的结束时间以 turn_end 为准
+        if (turn.stepTimes) {
+          const keys = Object.keys(turn.stepTimes)
+            .map((k) => Number(k))
+            .filter((n) => Number.isFinite(n) && n > 0)
+          if (keys.length > 0) {
+            const lastStep = Math.max(...keys)
+            const record = turn.stepTimes[lastStep] || {}
+            if (record.start) record.end = event.ts || new Date().toISOString()
+            turn.stepTimes[lastStep] = record
+          }
+        }
       }
       return turns
     }
@@ -98,6 +125,7 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
         })
       }
       if (turnNo !== undefined) turn.loopTurn = Number(turnNo)
+      touchStep(turn, turnNo, event.ts)
       return turns
     }
 
@@ -109,11 +137,12 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
       } else {
         turn.items.push({ kind: 'text', text: String(payload.text ?? '') })
       }
+      touchStep(turn, Number(turn.loopTurn || 0) || undefined, event.ts)
       return turns
     }
 
     case 'info': {
-      const turn = ensureTurn(turns)
+      const turn = ensureTurn(turns, event.ts)
       turn.items.push({
         kind: 'info',
         text: String(payload.text ?? ''),
@@ -131,6 +160,7 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
         params: payload.params ?? {},
         step: Number(turn.loopTurn || 0) || undefined,
       })
+      touchStep(turn, Number(turn.loopTurn || 0) || undefined, event.ts)
       return turns
     }
 
@@ -172,6 +202,7 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
           truncated: Boolean(payload.truncated),
         })
       }
+      touchStep(turn, tool?.step ?? (Number(turn.loopTurn || 0) || undefined), event.ts)
       return turns
     }
 
@@ -192,6 +223,7 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
       turn.doneMessage = String(payload.message ?? '')
       turn.doneSynthetic = Boolean(payload.synthetic)
       turn.waitingUser = false
+      touchStep(turn, Number(turn.loopTurn || 0) || undefined, event.ts)
       return turns
     }
 
@@ -212,6 +244,7 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
         if (matched) {
           turn.loopTurn = Number(matched[1])
         }
+        touchStep(turn, Number(turn.loopTurn || 0) || undefined, event.ts)
       }
       return turns
     }

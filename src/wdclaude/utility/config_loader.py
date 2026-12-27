@@ -53,6 +53,91 @@ def _deep_merge(base, override):
     return result
 
 
+def _normalize_computer_use(raw: dict) -> dict:
+    """Computer Use 配置段规范化（补默认值 + 类型收敛）。
+
+    设计稿第七章第 7 节：新增配置项必须同步改配置加载代码。
+    默认 enabled=False（关闭即与现有功能完全等价）。
+    """
+    defaults = {
+        "enabled": False,
+        "helper_mode": "",
+        "helper_path": "",
+        "helper_args": [],
+        "python_executable": "",
+        "request_timeout": 20.0,
+        "handshake_timeout": 30.0,
+        "auto_restart": True,
+        "max_level": "L1",
+        "grants_file": "computer_use/grants.json",
+        "audit_log": "log/computer_use/audit.jsonl",
+        "audit_screenshots": False,
+        "store_screenshots": False,
+        "auto_confirm_destructive": False,
+        "max_steps": 60,
+        "max_actions_per_minute": 120,
+        "tree_max_depth": 6,
+        "tree_max_nodes": 200,
+        "value_max_chars": 80,
+        "screenshot_max_long_edge": 1280,
+        "keep_image_frames": 2,
+        "deny_list": [],
+    }
+    out = dict(defaults)
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            out[k] = v
+
+    # 类型收敛（非法值回退默认，避免 provider 层 AttributeError/TypeError）
+    def _as_bool(key):
+        val = out.get(key)
+        if isinstance(val, str):
+            out[key] = val.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            out[key] = bool(val)
+
+    def _as_int(key, minimum=None):
+        try:
+            out[key] = int(out.get(key))
+        except (TypeError, ValueError):
+            out[key] = int(defaults[key])
+        if minimum is not None and out[key] < minimum:
+            out[key] = minimum
+
+    def _as_float(key, minimum=None):
+        try:
+            out[key] = float(out.get(key))
+        except (TypeError, ValueError):
+            out[key] = float(defaults[key])
+        if minimum is not None and out[key] < minimum:
+            out[key] = minimum
+
+    for k in ("enabled", "auto_restart", "audit_screenshots", "store_screenshots",
+              "auto_confirm_destructive"):
+        _as_bool(k)
+    _as_int("max_steps", 1)
+    _as_int("max_actions_per_minute", 1)
+    _as_int("tree_max_depth", 1)
+    _as_int("tree_max_nodes", 1)
+    _as_int("value_max_chars", 16)
+    _as_int("screenshot_max_long_edge", 320)
+    _as_int("keep_image_frames", 1)
+    _as_float("request_timeout", 1.0)
+    _as_float("handshake_timeout", 1.0)
+
+    level = str(out.get("max_level") or "L1").strip().upper()
+    out["max_level"] = level if level in ("L0", "L1", "L2") else "L1"
+
+    if not isinstance(out.get("deny_list"), list):
+        out["deny_list"] = []
+    if not isinstance(out.get("helper_args"), list):
+        out["helper_args"] = []
+
+    for k in ("helper_mode", "helper_path", "python_executable", "grants_file", "audit_log"):
+        out[k] = str(out.get(k) or "")
+    return out
+
+
 class _DynamicBasePath:
     """base_path 兼容层：属性值由 PathResolver 动态计算，YAML 中的 base_path 段无效。
 
@@ -149,6 +234,46 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
                     memory_config = {memory_backend: memory_raw}
                 # 主配置（B 级）同名优先
                 merged = _deep_merge(memory_config, merged)
+
+    # ---------- multimodal 配置规范化（图像生命周期参数补默认值 + 类型收敛）----------
+    mm_raw = merged.get("multimodal") if isinstance(merged, dict) else None
+    mm = {
+        "mode": "cascade",
+        "image_lifetime_rounds": -1,
+        "crop_image_lifetime_rounds": 2,
+        "image_evict_on_context_pressure": True,
+        "pressure_keep_recent_images": 2,
+        "image_cache_aware": False,
+    }
+    if isinstance(mm_raw, dict):
+        mm.update(mm_raw)
+    mode_val = str(mm.get("mode") or "cascade").strip().lower()
+    mm["mode"] = "native" if mode_val == "native" else "cascade"
+    mm_defaults = {"image_lifetime_rounds": -1,
+                   "crop_image_lifetime_rounds": 2,
+                   "pressure_keep_recent_images": 2}
+    for key, fallback in mm_defaults.items():
+        try:
+            mm[key] = int(mm.get(key))
+        except (TypeError, ValueError):
+            mm[key] = fallback
+    if mm["pressure_keep_recent_images"] < 0:
+        mm["pressure_keep_recent_images"] = 0
+    for key in ("image_evict_on_context_pressure", "image_cache_aware"):
+        val = mm.get(key)
+        if isinstance(val, str):
+            mm[key] = val.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            mm[key] = bool(val)
+    merged["multimodal"] = mm
+
+    # ---------- Computer Use 配置规范化（spec/computer_use_design.md 第七章第 7 节）----------
+    # 键必须存在且类型合法：enabled 默认 False（关闭即与现有功能完全等价），
+    # 其余字段在缺省时补默认值，避免 provider 层出现 AttributeError。
+    cu_raw = merged.get("computer_use") if isinstance(merged, dict) else None
+    if not isinstance(cu_raw, dict):
+        cu_raw = {}
+    merged["computer_use"] = _normalize_computer_use(cu_raw)
 
     # ---------- 记忆库单一化：base_dir 固定注入（v2.0 第 8 章，无视 YAML 写死值）----------
     backend_cfg = merged.get(memory_backend) if memory_backend else None

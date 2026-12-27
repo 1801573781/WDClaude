@@ -52,7 +52,7 @@ from wdclaude.vision.image_processor import (
 )
 from wdclaude.paths import paths
 from wdclaude.vision.lifecycle import build_native_tool_result
-from wdclaude.vision.media_types import MediaKind, MediaRegistry
+from wdclaude.vision.media_types import MediaRegistry
 from wdclaude.vision.remote_fetch import RemoteFetchError, is_remote_url, materialize
 from wdclaude.vision.vision_client import VisionClient, VisionFatalError
 from wdclaude.vision.vision_extractor import VisionExtractor
@@ -79,12 +79,15 @@ class ViewImageTool:
         mode: str = "cascade",
         max_zoom: int = DEFAULT_MAX_ZOOM,
         token_budget: int = DEFAULT_TOKEN_BUDGET,
+        lifecycle=None,
     ) -> None:
         self.registry = registry
         self.extractor = extractor
         self.mode = "native" if mode == "native" else "cascade"
         self.max_zoom = max_zoom
         self.token_budget = token_budget
+        # native 模式图像生命周期管理器（会话级，主循环与工具共享实例）
+        self.lifecycle = lifecycle
         # 会话级熔断状态（7.4）
         self.zoom_count = 0
         self.token_used = 0
@@ -152,6 +155,15 @@ class ViewImageTool:
         else:
             src = Path(path.replace("\\", "/"))
             if not src.is_file():
+                # 裸文件名（用户原文只写 image.png，附件实际带时间戳前缀）解析
+                try:
+                    from wdclaude.utility.file_lookup import resolve_attachment_path
+                    resolved_name = resolve_attachment_path(path)
+                except Exception:
+                    resolved_name = ""
+                if resolved_name:
+                    src = Path(resolved_name)
+            if not src.is_file():
                 return self._text_result(f"[view_image] 图像文件不存在: {src}")
         normalized = str(src).replace("\\", "/")
 
@@ -206,7 +218,9 @@ class ViewImageTool:
 
         # 双模式路由（6.3）
         if self.mode == "native":
-            return self._run_native(normalized, target_path, crop_tag, box, locator_path, focus)
+            return self._run_native(
+                normalized, target_path, crop_tag, box, locator_path, focus,
+            )
         return self._run_cascade(normalized, target_path, crop_tag, box, locator_path, focus)
 
     # ------------------------------------------------------------------
@@ -292,7 +306,16 @@ class ViewImageTool:
         if locator is not None:
             text_parts.append(f"[画框定位] {locator}（红框为当前特写区域在原图中的位置）")
             images.append(locator)
-        return build_native_tool_result("\n".join(text_parts), images)
+        detail = getattr(self.extractor, "detail", "auto") or "auto"
+        msg = build_native_tool_result("\n".join(text_parts), images, detail=detail)
+        # 登记（msg_index/part_index）由主循环在 append 后完成（它才知道入库下标）；
+        # 此处只负责把原图标记为"重看"（REINJECT -> ACTIVE）
+        if self.lifecycle is not None:
+            try:
+                self.lifecycle.mark_reinject(original)
+            except Exception:
+                pass
+        return msg
 
     # ------------------------------------------------------------------
     # 工具

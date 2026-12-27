@@ -19,7 +19,11 @@ _DEFAULT_HISTORY = 500
 
 
 def _now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    """当前 UTC 时间（毫秒精度，例如 2026-01-01T08:00:00.123Z）。"""
+
+    now = time.time()
+    ms = int((now - int(now)) * 1000)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{ms:03d}Z"
 
 
 def make_event(seq: int, conversation_id: str, event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:

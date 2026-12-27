@@ -122,6 +122,10 @@ export const Rest = {
   tokens: (id: string) => apiGet(`/api/conversations/${id}/tokens`),
   exportConversation: (id: string, format = 'md') =>
     apiPost<{ path: string; format: string }>(`/api/conversations/${id}/export`, { format }),
+  removeArtifact: (id: string, path: string) =>
+    apiPost<{ count: number }>(`/api/conversations/${id}/artifacts/remove`, { path }),
+  clearArtifacts: (id: string) =>
+    apiPost<{ count: number }>(`/api/conversations/${id}/artifacts/remove`, { all: true }),
 
   commands: () => apiGet<{ commands: string[]; total: number }>('/api/utils/commands'),
   skills: () => apiGet<{ skills: any[]; total: number }>('/api/utils/skills'),
@@ -150,6 +154,7 @@ export const Rest = {
     return parse<{ name: string; path: string; size: number }>(response)
   },
 
+  memoryAdd: (content: string) => apiPost('/api/memory/add', { content }),
   memoryStats: () => apiGet('/api/memory/stats'),
   memoryEntries: (limit = 100) => apiGet<{ entries: any[] }>(`/api/memory/entries?limit=${limit}`),
   memoryRecall: (query: string) => apiPost('/api/memory/recall', { query }),

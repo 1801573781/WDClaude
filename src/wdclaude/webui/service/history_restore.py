@@ -65,6 +65,15 @@ def rebuild_history_messages(
     返回值按时间正序，可直接 append 到 ``LLMAPIMessage.api_messages``。
     """
 
+    # 若曾执行过 /new session（记录了 session_reset 边界事件），只重建最近一次
+    # 重置之后的事件，保证「模型上下文已重置」在重启后依然成立；界面历史不受影响
+    events_list = list(events or [])
+    cut = 0
+    for idx, event in enumerate(events_list):
+        if isinstance(event, dict) and str(event.get("type") or "") == "session_reset":
+            cut = idx + 1
+    events = events_list[cut:]
+
     blocks: List[Dict[str, Any]] = []
     current: Dict[str, Any] | None = None
 

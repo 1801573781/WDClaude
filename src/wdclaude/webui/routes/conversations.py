@@ -208,6 +208,13 @@ async def run_command(conversation_id: str, request: Request) -> Any:
         "progress",
         {"phase": "command_end", "command": command, "ok": bool(result.get("ok"))},
     )
+    # 把命令执行结果作为 info 事件推给前端（同时落事件日志，刷新后仍可见）
+    result_text = str(result.get("text") or result.get("summary") or "").strip()
+    if result_text:
+        entry.event_bus.push(
+            "info",
+            {"text": result_text, "level": "info" if result.get("ok") else "error"},
+        )
     await run_sync(
         _sessions().store.append_message,
         conversation_id,
@@ -220,6 +227,27 @@ async def run_command(conversation_id: str, request: Request) -> Any:
         },
     )
     return ok(result)
+
+
+@router.post("/{conversation_id}/artifacts/remove")
+async def remove_artifacts(conversation_id: str, request: Request) -> Any:
+    """移除产物记录（单条：body.path；批量：body.all=true）。不删除磁盘文件。"""
+
+    deny = _guard(request)
+    if deny:
+        return deny
+    try:
+        body: Dict[str, Any] = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    all_items = bool(body.get("all"))
+    path = str(body.get("path") or "")
+    if not all_items and not path:
+        return error("MISSING_PATH", "缺少 path 或 all=true", status=400)
+    result = await run_sync(_sessions().remove_artifacts, conversation_id, path, all_items)
+    if result is None:
+        return error("NOT_FOUND", "会话不存在", status=404)
+    return ok({"count": result.get("count", 0)})
 
 
 @router.get("/{conversation_id}/events")

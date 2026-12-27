@@ -103,6 +103,29 @@ def create_app(
     # ===== AskUserQuestion 回答桥 =====
     ask_user_bridge.get_default_bridge().install()
 
+    # ===== Computer Use 授权确认回调（Web 端）=====
+    # CLI 在 mycli 启动时把 approval 的询问回调接到终端输入；Web 服务进程
+    # 不跑 mycli，若不注册回调，ApprovalManager._ask_user 会保守返回空串，
+    # 用户看不到任何授权弹窗就被判定「用户拒绝授权该应用的操作」。
+    # 此处改接问答桥：授权请求作为 ask_user 事件推给前端，用户回答后回传。
+    try:
+        from ..llm_tool.registry import bootstrap_providers, tool_registry
+
+        bootstrap_providers()
+        _cu_provider = tool_registry.get_provider_of("cua_observe")
+        if _cu_provider is not None:
+            _cu_provider._ensure_init()
+            _cu_mgr = getattr(_cu_provider, "_approval", None)
+            if _cu_mgr is not None:
+                from .adapters.ask_user_bridge import provide_with_active
+
+                def _cu_ask(prompt: str, choices=None) -> str:
+                    return provide_with_active(prompt, list(choices) if choices else None) or ""
+
+                _cu_mgr.set_ask_callback(_cu_ask)
+    except Exception:  # noqa: BLE001 - CU 关闭或初始化失败不影响服务启动
+        pass
+
     # ===== 中间件 =====
     app.add_middleware(
         CORSMiddleware,
@@ -200,6 +223,18 @@ def run_web_server(
     import uvicorn
 
     app = create_app(host=host, port=port, password=password)
+
+    # 启动自动执行 /init：生成/增量刷新项目工程树，后续会话 LLM 初始化时自动注入
+    try:
+        from ..utility.project_init import auto_init_project, resolve_project_root
+
+        _auto_root = resolve_project_root()
+        print(f"[WDClaude] 正在准备项目工程树（自动 /init）: {_auto_root}")
+        # 与 CLI 启动一致：完整展示 /init 的扫描提示、逐文件清单与执行总结，
+        # 不再静默（静默时用户只看到长时间无输出，体验差）
+        auto_init_project(_auto_root, silent=False)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[WDClaude] 自动 /init 失败（不阻断启动）：{exc}")
 
     backend = websocket_backend()
     if not backend:

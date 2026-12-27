@@ -48,6 +48,9 @@ class AskUserBridge:
     """把阻塞式提问转成「事件 + 外部回答」的桥。"""
 
     DEFAULT_TIMEOUT = 600.0
+    # 授权请求（Computer Use 权限）需要用户在场确认，等待上限放宽到 24 小时，
+    # 避免用户离开一会儿回来授权已超时失效、任务被当作拒绝
+    AUTH_TIMEOUT = 86400.0
 
     def __init__(self, timeout: float = DEFAULT_TIMEOUT) -> None:
         self._timeout = float(timeout)
@@ -114,8 +117,15 @@ class AskUserBridge:
                 pass
 
         # 等待回答：每 0.2 秒轮询一次中断标志，停止按钮能立即结束等待，
-        # 不必干等满 10 分钟超时
-        deadline = time.time() + (timeout if timeout is not None else self._timeout)
+        # 不必干等满 10 分钟超时；授权类请求放宽到 AUTH_TIMEOUT
+        is_auth = str(question or "").lstrip().startswith("Computer Use")
+        if timeout is not None:
+            wait = float(timeout)
+        elif is_auth:
+            wait = max(self._timeout, self.AUTH_TIMEOUT)
+        else:
+            wait = self._timeout
+        deadline = time.time() + wait
         answered = False
         while True:
             remaining = deadline - time.time()

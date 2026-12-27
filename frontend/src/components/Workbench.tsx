@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -10,8 +11,11 @@ import {
   FolderOpen,
   Image as ImageIcon,
   RefreshCw,
+  Trash2,
 } from 'lucide-react'
 import { Rest } from '../api/client'
+import { useSessionStore } from '../stores/sessionStore'
+import CopyMenu, { type CopyMenuItem, type CopyMenuState } from './CopyMenu'
 
 const TABS = ['产物', '文件', 'Todo', '记忆', 'Bug', 'Token', '项目'] as const
 type Tab = (typeof TABS)[number]
@@ -76,22 +80,61 @@ function TreeNode({
   node,
   depth,
   onOpen,
+  onMenu,
+  onLoadChildren,
   activePath,
 }: {
   node: any
   depth: number
   onOpen: (path: string) => void
+  onMenu?: (event: ReactMouseEvent, node: any) => void
+  onLoadChildren?: (node: any) => Promise<any[]>
   activePath?: string
 }) {
   const isDir = node?.type === 'dir'
   const [open, setOpen] = useState(depth < 1)
-  const children: any[] = Array.isArray(node?.children) ? node.children : []
+  const initial: any[] = Array.isArray(node?.children) ? node.children : []
+  const [children, setChildren] = useState<any[]>(initial)
+  const [loaded, setLoaded] = useState(initial.length > 0)
+  const [loading, setLoading] = useState(false)
+
+  // 刷新后父节点对象更新：同步子节点并重置懒加载状态
+  useEffect(() => {
+    const next = Array.isArray(node?.children) ? node.children : []
+    setChildren(next)
+    setLoaded(next.length > 0)
+    setLoading(false)
+  }, [node])
+
+  const toggle = async () => {
+    if (!isDir) return
+    if (open) {
+      setOpen(false)
+      return
+    }
+    setOpen(true)
+    // 目录树受深度限制时 children 为空，展开时按需向后端拉取子目录
+    if (!loaded && onLoadChildren) {
+      setLoading(true)
+      try {
+        const list = await onLoadChildren(node)
+        setChildren(Array.isArray(list) ? list : [])
+        setLoaded(true)
+      } catch {
+        // 加载失败不标记 loaded，再次展开可重试
+      } finally {
+        setLoading(false)
+      }
+    }
+  }
+
   return (
     <div className="tree-node">
       <div
         className={`tree-row${node?.path === activePath ? ' active' : ''}`}
         style={{ paddingLeft: depth * 12 + 4 }}
-        onClick={() => (isDir ? setOpen((v) => !v) : onOpen(String(node?.path || '')))}
+        onClick={() => (isDir ? void toggle() : onOpen(String(node?.path || '')))}
+        onContextMenu={(event) => onMenu?.(event, node)}
         title={node?.path}
       >
         {isDir ? (
@@ -106,6 +149,7 @@ function TreeNode({
           </>
         )}
         <span className="tree-name">{node?.name || node?.path}</span>
+        {loading && <span className="tree-name"> …</span>}
       </div>
       {isDir &&
         open &&
@@ -115,6 +159,8 @@ function TreeNode({
             node={child}
             depth={depth + 1}
             onOpen={onOpen}
+            onMenu={onMenu}
+            onLoadChildren={onLoadChildren}
             activePath={activePath}
           />
         ))}
@@ -142,7 +188,11 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
   const [fileMessage, setFileMessage] = useState('')
   const [recallQuery, setRecallQuery] = useState('')
   const [recallResult, setRecallResult] = useState<any>(null)
+  const [copyMenu, setCopyMenu] = useState<CopyMenuState | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  // 产物记录移除（store 动作：调用后端接口并同步本会话产物列表）
+  const removeArtifact = useSessionStore((s) => s.removeArtifact)
+  const clearArtifacts = useSessionStore((s) => s.clearArtifacts)
 
   useEffect(() => {
     if (preview) {
@@ -222,6 +272,13 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     }
   }
 
+  const loadChildren = async (node: any): Promise<any[]> => {
+    const path = String(node?.path || '')
+    if (!path) return []
+    const result = await Rest.projectTree(path, 1)
+    return Array.isArray(result?.tree?.children) ? result.tree.children : []
+  }
+
   const openFile = async (path: string) => {
     if (!path) return
     setFileMessage('')
@@ -244,6 +301,40 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     } catch (error: any) {
       setMessage(error?.message || '召回失败')
     }
+  }
+
+  const deleteArtifact = async (path: string) => {
+    if (!currentId || !path) return
+    await removeArtifact(path)
+    if (preview?.path === path) setPreview(null)
+    notify('已移除产物记录', true)
+  }
+
+  const clearAllArtifacts = async () => {
+    if (!currentId || artifacts.length === 0) return
+    await clearArtifacts()
+    setPreview(null)
+    setPreviewMessage('')
+    notify('已清空产物记录', true)
+  }
+
+  const rootPath = String(data?.tree?.path || '')
+
+  const openCopyMenu = (event: ReactMouseEvent, items: CopyMenuItem[]) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setCopyMenu({ x: event.clientX, y: event.clientY, items })
+  }
+
+  const copyItems = (name: string, fullPath: string, nameLabel = '文件名'): CopyMenuItem[] => {
+    const baseName = name || fullPath.split(/[\\/]/).pop() || ''
+    const items: CopyMenuItem[] = [{ label: nameLabel, value: baseName }]
+    const root = rootPath.replace(/\/+$/, '')
+    if (root && fullPath.toLowerCase().startsWith(`${root.toLowerCase()}/`)) {
+      items.push({ label: '相对路径', value: fullPath.slice(root.length + 1) })
+    }
+    items.push({ label: '完整路径', value: fullPath })
+    return items
   }
 
   return (
@@ -303,7 +394,19 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
         {tab === '产物' && (
           <div>
             <div className="panel-block">
-              <h4>产物（{artifacts.length}）</h4>
+              <div className="artifact-list-head">
+                <h4>产物（{artifacts.length}）</h4>
+                {artifacts.length > 0 && (
+                  <button
+                    className="artifact-clear"
+                    title="清空产物列表记录（不删除磁盘文件）"
+                    onClick={() => void clearAllArtifacts()}
+                  >
+                    <Trash2 size={12} />
+                    全部删除
+                  </button>
+                )}
+              </div>
               {artifacts.length === 0 && (
                 <div className="info-line">暂无产物，生成图片/视频/文件后会显示在这里，可预览和下载</div>
               )}
@@ -312,7 +415,10 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                   key={idx}
                   className={`artifact-row clickable ${preview?.path === item.path ? 'active' : ''}`}
                   onClick={() => previewArtifact(item)}
-                  title="点击预览"
+                  onContextMenu={(event) =>
+                    openCopyMenu(event, copyItems(String(item.name || ''), String(item.path || '')))
+                  }
+                  title="点击预览，右键可复制文件名或路径"
                 >
                   <span className={`artifact-icon artifact-icon-${item.kind || 'text'}`}>
                     {item.kind === 'video' ? (
@@ -354,6 +460,13 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                     >
                       <Download size={13} />
                     </a>
+                    <button
+                      className="artifact-del"
+                      title="从产物列表移除（不删除磁盘文件）"
+                      onClick={() => void deleteArtifact(String(item.path || ''))}
+                    >
+                      <Trash2 size={13} />
+                    </button>
                   </div>
                 </div>
               ))}
@@ -389,7 +502,18 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                     </a>
                   </div>
                 </div>
-                <div className="artifact-preview-path">{preview.path}</div>
+                <div
+                  className="artifact-preview-path"
+                  title="右键复制文件名或路径"
+                  onContextMenu={(event) =>
+                    openCopyMenu(
+                      event,
+                      copyItems(String(preview.name || ''), String(preview.path || '')),
+                    )
+                  }
+                >
+                  {preview.path}
+                </div>
                 {preview.kind === 'image' && (
                   <img className="artifact-image" src={Rest.artifactDownloadUrl(preview.path)} alt={preview.name} />
                 )}
@@ -424,6 +548,17 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                     node={data.tree}
                     depth={0}
                     onOpen={openFile}
+                    onLoadChildren={loadChildren}
+                    onMenu={(event, node) =>
+                      openCopyMenu(
+                        event,
+                        copyItems(
+                          String(node?.name || ''),
+                          String(node?.path || ''),
+                          node?.type === 'dir' ? '名称' : '文件名',
+                        ),
+                      )
+                    }
                     activePath={filePreview?.path}
                   />
                 </div>
@@ -446,7 +581,18 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                     </button>
                   </div>
                 </div>
-                <div className="artifact-preview-path">{filePreview.path}</div>
+                <div
+                  className="artifact-preview-path"
+                  title="右键复制文件名或路径"
+                  onContextMenu={(event) =>
+                    openCopyMenu(
+                      event,
+                      copyItems(String(filePreview.name || ''), String(filePreview.path || '')),
+                    )
+                  }
+                >
+                  {filePreview.path}
+                </div>
                 {filePreview.kind === 'image' && (
                   <img
                     className="artifact-image"
@@ -616,6 +762,13 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           </div>
         )}
       </div>
+      <CopyMenu
+        menu={copyMenu}
+        onClose={() => setCopyMenu(null)}
+        onCopied={(label, okCopy) =>
+          notify(okCopy ? `已复制${label}` : `${label}复制失败`, okCopy)
+        }
+      />
     </div>
   )
 }

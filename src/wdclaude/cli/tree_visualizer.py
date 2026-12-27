@@ -1223,25 +1223,21 @@ def _prescan_python_files(
     return result
 
 
-def create_project_tree(root_path: Path | None = None, mode: str = "init",
-                        proj_root: str | None = None) -> bool:
+def create_project_tree(root_path: Path | None = None, mode: str = "init") -> bool:
     """
     创建 MyClaude 项目工程树。
 
     Args:
         root_path: 项目根目录路径，None 则使用当前执行目录。
         mode: init=文件级目录树，init_file=函数级摘要。
-        proj_root: /init --proj_root 传入的项目根目录字符串，优先于 root_path。
 
     Returns:
         bool: 成功返回 True，失败返回 False。
     """
-    if proj_root:
-        root_path = Path(proj_root).expanduser().resolve()
-    elif root_path is None:
+    if root_path is None:
         root_path = Path.cwd()
     else:
-        root_path = root_path.resolve()
+        root_path = Path(root_path).expanduser().resolve()
 
     if not root_path.is_dir():
         console.print(f"[red]错误：目录不存在 - {root_path}[/red]")

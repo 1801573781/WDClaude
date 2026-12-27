@@ -35,6 +35,13 @@ class MyClaudeCLI:
         from wdclaude.llm_tool import tool_executor as _tool_executor
         _tool_executor.set_web_display_callback(cli_print.print_web_display)
 
+        # ===== Computer Use 授权询问回调（CU 关闭时静默跳过）=====
+        try:
+            from wdclaude.cli import computer_use_cli as _cu_cli
+            _cu_cli.register_ask_callback()
+        except Exception:
+            pass
+
         # ===== 优雅退出（阶段三）：注册清理任务与会话统计 =====
         # 屏幕输出缓冲保存为 HTML（优先级 80，尽力完成级别）
         shutdown_mgr.register_cleanup(
@@ -881,7 +888,7 @@ class MyClaudeCLI:
             # /new session — 开启新 Session：重置上下文 + 新 SessionLog
             self.query_loop.new_session()
             cli_print.print_info(
-                "已开启新Session（上下文已重置）。"
+                "已开启新Session（模型上下文已重置；记忆与历史日志保留，清记忆请用 /mem remove）。"
             )
             return True
 
@@ -1691,62 +1698,43 @@ class MyClaudeCLI:
             return True
 
         elif cmd.startswith('/init'):
-            # /init — 创建 WDClaude 项目工程树
-            # /init file — 创建函数级摘要
-            # /init --proj_root <路径> — 指定 project_root（不指定则为当前目录）
-            import shlex
+            # /init — 为当前已配置的项目根创建 WDClaude 项目工程树
+            # /init file — 额外创建函数级摘要
+            # 不接受路径参数：project_root 已在启动时/设置中配置好，这里只作用于它
             from wdclaude.cli.tree_visualizer import create_project_tree
-            from wdclaude.paths import paths as _paths
 
-            try:
-                parts = shlex.split(command.strip(), posix=False)
-            except ValueError as e:
-                cli_print.print_error(f"参数解析错误: {e}")
+            parts = command.strip().split()
+            mode = "init"
+            if len(parts) > 1:
+                arg = parts[1].lower()
+                if arg in ("file", "f"):
+                    mode = "init_file"
+                else:
+                    cli_print.print_error(
+                        f"未知参数: {parts[1]}。用法: /init 或 /init file"
+                    )
+                    return True
+            if len(parts) > 2:
+                cli_print.print_error("参数过多。用法: /init 或 /init file")
                 return True
 
-            # 参数解析：mode（file/f）与 --proj_root <路径> 可组合
-            mode = "init"
-            proj_root = None
-            i = 1
-            while i < len(parts):
-                token = parts[i]
-                if token.lower() in ("file", "f"):
-                    mode = "init_file"
-                    i += 1
-                elif token == "--proj_root" or token.startswith("--proj_root="):
-                    if token.startswith("--proj_root="):
-                        proj_root = token.split("=", 1)[1]
-                    else:
-                        # 取下一个 token 作为路径值
-                        proj_root = parts[i + 1] if i + 1 < len(parts) else None
-                        if proj_root is None:
-                            cli_print.print_error("缺少 --proj_root 参数值。用法: /init [--proj_root <路径>] [file]")
-                            return True
-                        i += 1
-                    i += 1
-                else:
-                    cli_print.print_error(f"未知参数: {token}。用法: /init [--proj_root <路径>] [file]")
-                    return True
+            # 项目根固定取当前配置的 project_root（不再支持命令行指定路径）
+            proj_root_path = project_root_mgr.project_root
+            if proj_root_path is None:
+                from wdclaude.paths import paths as _paths
+                proj_root_path = Path(_paths.code_project).expanduser().resolve()
+                project_root_mgr.set_project_root(proj_root_path)
+            if not Path(proj_root_path).is_dir():
+                cli_print.print_error(f"项目根目录不存在: {proj_root_path}")
+                return True
 
-            # project_root 未指定 → 当前目录；指定则校验其存在性
-            if proj_root:
-                # 兼容带引号的路径（shlex posix=False 会保留引号）
-                proj_root = proj_root.strip('"').strip("'")
-                proj_root_path = Path(proj_root).expanduser().resolve()
-                if not proj_root_path.is_dir():
-                    cli_print.print_error(f"project_root 目录不存在: {proj_root_path}")
-                    return True
+            success = create_project_tree(root_path=Path(proj_root_path), mode=mode)
 
-            success = create_project_tree(mode=mode, proj_root=proj_root)
-
-            # 设置 project_root 沙箱（成功后代码增删改被限制在该目录之下）
             if success:
-                project_root_mgr.set_project_root(proj_root if proj_root else Path.cwd())
                 cli_print.print_info(
                     f"project_root 已设置为: {project_root_mgr.project_root}\n"
                     f"代码生成/修改/删除操作将被限制在该目录之下。"
                 )
-                # 加载对应 .wdclaude/init/<project_root>/.tree_cache.md 并注入（每个 project_root 仅一次）
                 injected = project_root_mgr.inject_tree_cache(self.query_loop.api_messages)
                 if injected:
                     cli_print.print_info("[项目目录树] 已加载并注入当前会话上下文。")
@@ -1911,6 +1899,21 @@ class MyClaudeCLI:
         elif cmd == '/opsx':
             # /opsx — 列出所有已注册的 OpenSpec 斜杠命令
             cli_print.print_command_list(self.registry, prefix="/opsx")
+            return True
+
+        elif cmd == '/computer' or cmd.startswith('/computer '):
+            # /computer — Computer Use 状态/授权/审计入口（spec/computer_use_design.md）
+            from wdclaude.cli import computer_use_cli as _cu_cli
+            try:
+                _cu_cli.register_ask_callback()
+                _cu_argument = cmd[len('/computer'):].strip()
+                _cu_outcome = _cu_cli.handle_computer_command(_cu_argument)
+                _cu_text = _cu_outcome.get("message", "")
+                if _cu_text:
+                    cli_print.print_info(_cu_text)
+                self.query_loop.append_cli_result(_cu_text[:2000])
+            except Exception as e:
+                cli_print.print_error(f"/computer 执行失败: {e}")
             return True
 
         elif cmd.startswith('/'):
@@ -2321,9 +2324,9 @@ class MyClaudeCLI:
     def _prompt_project_root_setup(self):
         """启动后、显示输入提示符之前，询问用户设置项目目录（联动 /init 命令）。
 
-        - project_root 已设置 → 跳过询问
-        - 输入 1 → 调用 /init（项目目录 = 当前目录）
-        - 输入 2 → 输入全路径后调用 /init --proj_root <路径>（路径无效则重新询问）
+        - project_root 已设置（启动目录设置或 /init）→ 跳过询问
+        - 输入 1 → 设置项目目录为当前目录并调用 /init
+        - 输入 2 → 输入全路径后设置 project_root 并调用 /init（路径无效则重新询问）
         - Ctrl+C / Ctrl+Z → 放弃设置，直接进入主循环
         """
         if project_root_mgr.project_root is not None:
@@ -2357,7 +2360,8 @@ class MyClaudeCLI:
                 if not Path(path_input).expanduser().resolve().is_dir():
                     cli_print.print_error(f"目录不存在: {path_input}，请重新选择。")
                     continue
-                self.handle_command(f'/init --proj_root "{path_input}"')
+                project_root_mgr.set_project_root(path_input)
+                self.handle_command("/init")
                 return
             else:
                 cli_print.print_error("无效输入，请输入 1 或 2。")

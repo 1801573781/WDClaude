@@ -16,7 +16,6 @@ import base64
 from pathlib import Path
 
 from wdclaude.vision.image_processor import (
-    DEFAULT_MAX_LONG_EDGE_PX,
     ImageDecodeError,
     image_info,
     preprocess_image,
@@ -78,10 +77,7 @@ class ImageHandler(MediaHandler):
         保存用户原图路径）。
         """
         original_path = asset.meta.get("original_path", str(asset.path))
-        processed = preprocess_image(
-            Path(original_path),
-            max_long_edge_px=DEFAULT_MAX_LONG_EDGE_PX,
-        )
+        processed = preprocess_image(Path(original_path))
         return MediaAsset(
             path=processed.path,
             kind=MediaKind.IMAGE,
