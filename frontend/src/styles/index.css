@@ -474,8 +474,28 @@ textarea:focus {
   user-select: text;
 }
 
-.conv-item .conv-del {
+.conv-item .conv-time {
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.conv-item:hover .conv-time {
+  visibility: hidden;
+}
+
+.conv-item .conv-del {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 24px;
   height: 24px;
   padding: 0;
@@ -487,11 +507,12 @@ textarea:focus {
   color: var(--text-faint);
   border-radius: 6px;
   opacity: 0;
+  pointer-events: none;
 }
 
-.conv-item:hover .conv-del,
-.conv-item.active .conv-del {
+.conv-item:hover .conv-del {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .conv-item .conv-del:hover {
@@ -601,6 +622,13 @@ textarea:focus {
 }
 
 .step-time {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.step-duration {
   font-size: 11px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;

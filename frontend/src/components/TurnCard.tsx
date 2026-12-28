@@ -20,10 +20,16 @@ import { Rest } from '../api/client'
 import AskUserPanel from './AskUserPanel'
 import ToolCard from './ToolCard'
 import type { AskUserItem, Turn, TurnItem } from '../lib/types'
-import { formatClock } from '../lib/time'
+import { formatClock, formatDuration } from '../lib/time'
 import { useSessionStore } from '../stores/sessionStore'
 
 const NOISE_INFO_RE = /^(Thinking-\d+,\s*(开始|结束)时间[:：]|执行\s*\d+\s*个工具)/
+// 纯运行提示：视觉输入通道说明等，对用户无信息量，一律不展示
+const HIDDEN_INFO_RE = /^\[视觉输入\]/
+
+function isHiddenInfo(text: string): boolean {
+  return NOISE_INFO_RE.test(text) || HIDDEN_INFO_RE.test(text)
+}
 // 「重要结果」类提示（工具落盘、保存成功等）：从系统提示里提出来，醒目展示在正文区
 const KEY_INFO_RE = /(已完成|生成成功|输出至|已保存|已写入|已导出|已修改|文件已创建)/
 
@@ -154,7 +160,7 @@ export default function TurnCard({
   // 因此分组前剔除这些噪声，并去掉没有任何可渲染条目的组（仅含 ask_user 的组，
   // 其回答面板在步骤列表下方单独渲染）。
   const visibleItems = turn.items.filter(
-    (item) => !(item.kind === 'info' && NOISE_INFO_RE.test(item.text)) && item.kind !== 'ask_user',
+    (item) => !(item.kind === 'info' && isHiddenInfo(item.text)) && item.kind !== 'ask_user',
   )
   const groups = groupSteps(visibleItems)
   const lastKey = groups.length > 0 ? groups[groups.length - 1].key : ''
@@ -174,14 +180,22 @@ export default function TurnCard({
   const toggleStep = (group: StepGroup) => {
     setOpenSteps((prev) => ({ ...prev, [group.key]: !isStepOpen(group) }))
   }
-  // 某一步的起止时间（毫秒精度，取事件时间戳）
-  const stepTimeOf = (step?: number): { start: string; end: string; range: string } => {
-    if (step === undefined) return { start: '', end: '', range: '' }
+  // 某一步的起止时间（毫秒精度，取事件时间戳），并计算该步耗时
+  const stepTimeOf = (
+    step?: number,
+  ): { start: string; end: string; range: string; duration: string } => {
+    if (step === undefined) return { start: '', end: '', range: '', duration: '' }
     const record = turn.stepTimes?.[step]
     const start = formatClock(record?.start)
     const end = formatClock(record?.end)
     const range = start && end && end !== start ? `${start} → ${end}` : start || end
-    return { start, end, range }
+    const startMs = record?.start ? new Date(record.start).getTime() : NaN
+    const endMs = record?.end ? new Date(record.end).getTime() : NaN
+    const duration =
+      Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? formatDuration(Math.max(0, endMs - startMs))
+        : ''
+    return { start, end, range, duration }
   }
 
   const doneMessage = (turn.doneMessage || '').trim()
@@ -198,7 +212,7 @@ export default function TurnCard({
   const reasoningCount = turn.items.filter(isReasoning).filter((it) => Boolean(it.text.trim())).length
   const allInfos = turn.items
     .filter(isInfo)
-    .filter((item) => !NOISE_INFO_RE.test(item.text))
+    .filter((item) => !isHiddenInfo(item.text))
     // 完成结果已经通过横幅（或直接在正文中）呈现，不再在系统提示里重复
     .filter((item) => !doneMessage || turn.doneSynthetic || item.text.trim() !== doneMessage)
 
@@ -208,6 +222,7 @@ export default function TurnCard({
 
   const finished = Boolean(turn.endedAt)
   const seconds = turn.durationMs ? (turn.durationMs / 1000).toFixed(1) : ''
+  const durationText = turn.durationMs ? formatDuration(turn.durationMs) : ''
   const hasBody = texts.length > 0 || tools.length > 0 || groups.length > 0
   const askItems = turn.items.filter(
     (item): item is AskUserItem => item.kind === 'ask_user',
@@ -232,7 +247,7 @@ export default function TurnCard({
       return <ToolCard key={item.call_id || `tool_${idx}`} item={item} />
     }
     if (item.kind === 'info') {
-      if (NOISE_INFO_RE.test(item.text)) return null
+      if (isHiddenInfo(item.text)) return null
       return (
         <div className={`info-line ${item.level}`} key={`i_${idx}`}>
           {item.text}
@@ -362,6 +377,11 @@ export default function TurnCard({
                           {stepTimeOf(group.step).range}
                         </span>
                       )}
+                      {group.step !== undefined && stepTimeOf(group.step).duration && (
+                        <span className="step-duration">
+                          耗时{stepTimeOf(group.step).duration}
+                        </span>
+                      )}
                       <span className="step-summary">{stepSummary(group.items)}</span>
                     </button>
                   </div>
@@ -435,7 +455,7 @@ export default function TurnCard({
 
         {groups.length > 1 && finished && reasoningCount > 0 && (
           <div className="turn-summary-line">
-            共 {groups.filter((g) => g.step !== undefined).length} 轮思考 · {tools.length} 个工具调用 · 用时 {seconds || '-'} 秒
+            共 {groups.filter((g) => g.step !== undefined).length} 轮思考 · {tools.length} 个工具调用 · 用时 {durationText || '-'}
           </div>
         )}
 
@@ -507,10 +527,10 @@ export default function TurnCard({
                 </button>
               </>
             )}
-            {finished && seconds && (
+            {finished && durationText && (
               <span className="turn-duration">
                 <Clock size={12} />
-                {seconds}s
+                耗时{durationText}
               </span>
             )}
             {hintText && <span className="turn-toast">{hintText}</span>}

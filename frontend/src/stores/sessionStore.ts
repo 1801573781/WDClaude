@@ -250,9 +250,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     let id = get().currentId
     const isFirst = get().messages.length === 0 && get().turns.length === 0
+    const title = value.replace(/\s+/g, ' ').trim().slice(0, 30)
     if (!id) {
       // 未选择会话时自动新建（与 DeepSeek / WorkBuddy 一致：默认可直接输入）
-      id = await get().createConversation(value.slice(0, 30))
+      id = await get().createConversation(title)
     }
     if (!id) return
 
@@ -265,7 +266,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
     if (isFirst) {
       try {
-        await Rest.renameConversation(id, value.slice(0, 30))
+        await Rest.renameConversation(id, title)
         await get().refreshConversations()
       } catch {
         /* 重命名失败不影响发送 */

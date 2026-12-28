@@ -326,7 +326,7 @@ export default function App() {
   }
 
   const currentTitle =
-    conversations.find((item) => item.id === currentId)?.title || (currentId ? '新会话' : '新对话')
+    conversations.find((item) => item.id === currentId)?.title || '新会话'
 
   const isEmpty = messages.length === 0 && turns.length === 0
 
@@ -337,8 +337,8 @@ export default function App() {
   const statusLabel =
     status === 'waiting_user' ? '等待你的回答' : running ? '生成中' : status === 'idle' ? '空闲' : status
 
-  // 空态从场景胶囊进入时，自动把场景名作为技能触发词拼到消息最前面，
-  // 让后端按对应 Skill 执行；进入会话后按用户原文发送。
+  // 场景胶囊只用于切换输入框占位提示，不再把场景名拼到用户消息前
+  // （避免污染用户的原始输入与会话标题）；Skill 由系统提示词按描述自动匹配。
   const submitText = async (text: string) => {
     const value = text.trim()
     if (!value) return
@@ -352,7 +352,7 @@ export default function App() {
       setShowSettings(true)
       return
     }
-    void sendMessage(isEmpty ? `${activeCategory.label}：${value}` : value)
+    void sendMessage(value)
   }
 
   // 交织渲染：用户消息与助手回合合并成一条时间线按先后顺序渲染。
