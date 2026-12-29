@@ -265,6 +265,8 @@ class QueryLoop:
         self._on_todo_update = on_todo_update
         # 可选：done 消息定向回调（Web UI 用；CLI 不传，行为不变）
         self._on_done = on_done
+        # 可选：进度回调（视频/音频管线执行期推送 stage + pct）
+        self._on_progress = on_progress
 
         """
         每一次 query_loop.run 的调用，都是与 LLM 的一次新 Query。
@@ -579,6 +581,110 @@ class QueryLoop:
             self._vision_registry_failed = True
             return []
 
+    def _video_configured_exts(self) -> tuple:
+        """返回 (视频扩展名元组, 音频扩展名元组)（配置驱动，缺省回退默认清单）。
+
+        数据源：config.yaml 的 video.extensions / video.audio_extensions。
+        video.enabled=false 时返回空元组：视频/音频不再进入视频证据管线，
+        按普通文本候选处理（与视频管线总开关语义保持一致）。
+        """
+        video_cfg = getattr(global_cfg, "video", None)
+        if video_cfg is None or not bool(getattr(video_cfg, "enabled", True)):
+            return (), ()
+        try:
+            from wdclaude.video.probe import (
+                configured_audio_extensions,
+                configured_video_extensions,
+            )
+            return (
+                tuple(configured_video_extensions(video_cfg)),
+                tuple(configured_audio_extensions(video_cfg)),
+            )
+        except Exception as e:
+            logger.warning(f"视频/音频扩展名配置解析失败，使用默认清单: {e}")
+            from wdclaude.video.probe import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+            return tuple(VIDEO_EXTENSIONS), tuple(AUDIO_EXTENSIONS)
+
+    def _inject_video_evidence(self, video_refs: list, audio_refs: list) -> str:
+        """对视频/音频引用跑五层证据管线，并把证据包作为 B 消息注入。
+
+        注入顺序由调用方决定（_route_input_references 中视频先于图片 B），
+        本方法只负责「证据提取 → B 消息构造 → 插入（_insert_b_message）」。
+        返回证据摘要文本（供召回查询增强与日志展示）；单个文件失败时
+        降级为文字说明并继续处理其余文件，不终止用户本轮输入。
+        """
+        refs = list(video_refs or []) + list(audio_refs or [])
+        if not refs:
+            return ""
+        try:
+            from wdclaude.video.pipeline import (
+                _evidence_text_listing,
+                build_evidence,
+                build_native_b_message,
+                save_evidence,
+            )
+        except Exception as e:
+            logger.warning(f"视频管线不可用，跳过证据提取: {e}")
+            self._print_info(f"[视频输入] 视频管线不可用（{e}），已跳过证据提取")
+            return ""
+
+        inject_cfg = getattr(getattr(global_cfg, "video", None), "inject", None)
+        max_frames = int(getattr(inject_cfg, "max_frames_per_turn", 16) or 16)
+        detail = str(self._vision_config("detail", "high") or "high")
+        summaries: list[str] = []
+
+        def _report_progress(stage: str, pct: float) -> None:
+            if self._on_progress is None:
+                return
+            try:
+                self._on_progress(str(stage), float(pct))
+            except Exception:
+                pass
+
+        for path in refs:
+            name = str(path).replace("\\", "/").rsplit("/", 1)[-1]
+            try:
+                _report_progress("准备视频", 0.0)
+                ev = build_evidence(
+                    path,
+                    global_cfg,
+                    on_progress=_report_progress,
+                    check_interrupt=shutdown_mgr.is_interrupted,
+                )
+                save_evidence(ev)
+                msg, frame_summary, used_paths = build_native_b_message(
+                    ev, max_frames_per_turn=max_frames, detail=detail,
+                )
+                # 生命周期登记元数据（图像段顺序与 used_paths 一致）
+                self._pending_native_meta = [(p, "") for p in used_paths or []]
+                if msg is None:
+                    msg = {"role": "user", "content": _evidence_text_listing(ev)}
+                self._insert_b_message(msg)
+                self._pending_native_meta = []
+                summary = f"{name}（{ev.summary}；注入 {frame_summary}）"
+                summaries.append(summary)
+                self._print_info(f"[视频输入] 证据包已注入: {summary}")
+                self.session.log_dict_info({
+                    "role": "system",
+                    "content": f"[视频输入] {summary}",
+                })
+            except Exception as e:
+                logger.warning(f"视频证据处理失败 {path}: {e}")
+                self._print_info(f"[视频输入] {name} 处理失败（{str(e)[:150]}），降级为文字说明")
+                self.session.log_dict_info({
+                    "role": "system",
+                    "content": f"[视频-降级] {path} 证据提取失败: {e}",
+                })
+                self.api_messages.append_micro_info(
+                    "system",
+                    f"[视频提示] {path} 证据提取失败（{str(e)[:200]}）。"
+                    f"可用 <video_info path=\"{path}\"/> 与 <video_grab path=\"{path}\" t=\"12.9\"/> 手动查看。",
+                )
+                summaries.append(f"{name}（证据提取失败：{str(e)[:80]}）")
+            finally:
+                _report_progress("", 1.0)
+        return "；".join(summaries)
+
     def _vision_config(self, key: str, default):
         """安全读取 vision 配置项（段缺失时返回默认值）。"""
         vision_cfg = getattr(global_cfg, "vision", None)
@@ -828,6 +934,7 @@ class QueryLoop:
             return None, ""
 
     def _route_input_references(self, query_text: str):
+
         """L0 检测 -> L1 意图分类 -> 按角色分岔（multimodal_spec 3.1 总流程）。
 
         静默执行（用户不感知分类过程），返回：
@@ -874,6 +981,7 @@ class QueryLoop:
                 if summary0:
                     parts0.append(f"[视频] {summary0}")
                 return "\n".join(parts0), [], None
+
             return query_text, [], None
 
         candidates = [ref.path for ref in resolved.references]

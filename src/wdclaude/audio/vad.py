@@ -105,10 +105,9 @@ def split_segments(
             cur = cut_final
         final.append((cur, e_ms))
 
+    # 静音/过短片段保留为不送 ASR 的占位（不丢锚点，避免静音段被误删）
     segments: list[Segment] = []
     for idx, (s_ms, e_ms) in enumerate(final, 1):
-        if e_ms - s_ms < min_segment_ms and len(final) > 1:
-            continue
         s_ms = max(0, min(s_ms, total_ms))
         e_ms = max(s_ms + 1, min(e_ms, total_ms))
         segments.append(

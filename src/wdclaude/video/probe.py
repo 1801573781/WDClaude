@@ -110,25 +110,20 @@ def probe(path: str | Path) -> StreamInfo:
 
     info = StreamInfo(path=str(src).replace("\\", "/"))
     try:
-        try:
-            if container.duration:
-                info.duration_ms = int(container.duration / 1000)
-        except Exception:  # noqa: BLE001
-            pass
-
         video_streams = list(container.streams.video)
+        v_start_s = 0.0
         if video_streams:
             v = video_streams[0]
             info.video_stream_index = v.index
             info.width = int(getattr(v, "width", 0) or 0)
             info.height = int(getattr(v, "height", 0) or 0)
             info.video_start_ms = _stream_start_ms(v)
-            rate = getattr(v, "average_rate", None) or getattr(v, "guessed_rate", None)
-            if rate:
-                try:
-                    info.fps = float(rate)
-                except Exception:  # noqa: BLE001
-                    info.fps = 0.0
+            v_start_s = info.video_start_ms / 1000.0
+            rate = getattr(v, "average_rate", None)
+            try:
+                info.fps = float(rate) if rate else 0.0
+            except Exception:  # noqa: BLE001
+                info.fps = 0.0
             tb = v.time_base
             if tb is not None:
                 info.meta["video_time_base"] = f"{tb.numerator}/{tb.denominator}"
@@ -150,9 +145,30 @@ def probe(path: str | Path) -> StreamInfo:
             except Exception:  # noqa: BLE001
                 info.audio_channels = 0
 
-        # 可变帧率探测：抽首 60 个视频包的 pts 间隔，波动 >15% 视为 VFR
-        if video_streams and info.video_stream_index is not None:
-            info.vfr = _detect_vfr(container, video_streams[0])
+        # 一次 demux 扫描：拿全包的 pts（用于时长、真实帧率与 VFR 判定）
+        scan = _scan_packets(container)
+        if container.duration:
+            try:
+                info.duration_ms = int(container.duration / 1000)
+            except Exception:  # noqa: BLE001
+                pass
+        if not info.duration_ms:
+            # webm 等容器常常没有 duration 字段：用包级时间估算
+            info.duration_ms = max(0, int(round(scan.get("max_time_s", 0.0) * 1000)))
+
+        video_pts = scan.get("video_pts") or []
+        if video_pts:
+            # 真实帧率用相邻视频包 PTS 间隔的中位数（average_rate 在屏幕录制里
+            # 常为 0/0 或 1000/1 这类无意义值，不能直接用）
+            gaps = sorted(b - a for a, b in zip(video_pts, video_pts[1:]) if b - a > 0.0005)
+            if gaps:
+                info.fps = round(1.0 / gaps[len(gaps) // 2], 3)
+            info.vfr = _is_vfr(gaps)
+        elif info.fps <= 0:
+            # 极短/超稀疏视频兜底：容器时长 ÷ 包数
+            n_v = int(scan.get("video_count", 0) or 0)
+            if n_v > 0 and info.duration_ms > 0:
+                info.fps = round(n_v / (info.duration_ms / 1000.0), 3)
     finally:
         try:
             container.close()
@@ -161,29 +177,50 @@ def probe(path: str | Path) -> StreamInfo:
     return info
 
 
-def _detect_vfr(container, stream) -> bool:
-    """按前若干视频包 PTS 间隔判断是否可变帧率。"""
+def _scan_packets(container) -> dict:
+    """扫一遍所有包，收集视频包 PTS（秒）与全局最大时间戳。
+
+    只解封装、不解码，成本很低；屏幕录制文件通常几十到几百个包。
+    返回 {"video_pts": [...], "max_time_s": float, "video_count": int}
+    """
+    out = {"video_pts": [], "max_time_s": 0.0, "video_count": 0}
     try:
-        pts_list = []
-        tb = stream.time_base
-        for i, packet in enumerate(container.demux(stream)):
-            if i > 80 or len(pts_list) >= 40:
-                break
-            if packet.pts is None:
+        for packet in container.demux():
+            try:
+                tb = packet.stream.time_base
+                pts = packet.pts if packet.pts is not None else packet.dts
+                if pts is None or tb is None:
+                    continue
+                t = float(pts) * float(tb)
+            except Exception:  # noqa: BLE001
                 continue
-            pts_list.append(float(packet.pts) * float(tb))
-        if len(pts_list) < 6:
-            return False
-        gaps = [b - a for a, b in zip(pts_list, pts_list[1:]) if b - a > 0.0001]
-        if not gaps:
-            return False
-        avg = sum(gaps) / len(gaps)
-        if avg <= 0:
-            return False
-        jitter = max(abs(g - avg) for g in gaps) / avg
-        return jitter > 0.15
+            dur = 0.0
+            try:
+                if packet.duration:
+                    dur = float(packet.duration) * float(packet.stream.time_base)
+            except Exception:  # noqa: BLE001
+                dur = 0.0
+            end = t + dur
+            if end > out["max_time_s"]:
+                out["max_time_s"] = end
+            if packet.stream.type == "video":
+                out["video_count"] += 1
+                out["video_pts"].append(t)
     except Exception:  # noqa: BLE001
+        pass
+    out["video_pts"].sort()
+    return out
+
+
+def _is_vfr(gaps_sorted: list) -> bool:
+    """帧间隔波动 >15% 视为可变帧率。"""
+    if len(gaps_sorted) < 5:
         return False
+    avg = sum(gaps_sorted) / len(gaps_sorted)
+    if avg <= 0:
+        return False
+    jitter = max(abs(g - avg) for g in gaps_sorted) / avg
+    return jitter > 0.15
 
 
 def is_video_path(path: str) -> bool:

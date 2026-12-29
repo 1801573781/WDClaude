@@ -90,14 +90,40 @@ def safe_id(value: str) -> str:
 
 
 def is_internal_path(path: str) -> bool:
-    """路径是否落在 WDClaude 自身源码/运行数据目录下（这类文件不算会话产物）。"""
+    """路径是否不属于会话产物。
+
+    判定规则（按先后顺序）：
+    1. 落在「编码项目目录」（code_project，即用户设置的代码目录）内 —— 那里的
+       文件是代码改动，不是产物（产物只来自工作区）。
+    2. 落在 WDClaude 仓库自身源码/基础设施目录内（兼容未设置 code_project 的
+       直接运行场景）。
+    其余路径（工作区 / 工作区 .wdclaude/tmp_output 等）都算产物。
+    """
 
     import os
 
     if not str(path or "").strip():
         return False
     try:
-        target = Path(os.path.abspath(str(path)))
+        target = Path(os.path.abspath(str(path))).resolve()
+    except (OSError, ValueError):
+        return False
+
+    # 1) 编码项目目录（code_project）内的文件不算产物
+    try:
+        from wdclaude.paths import paths as _paths
+
+        code_root = Path(_paths.code_project).resolve()
+        try:
+            target.relative_to(code_root)
+            return True
+        except ValueError:
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2) WDClaude 仓库自身源码/运行数据目录（未设置 code_project 时兜底）
+    try:
         rel = target.relative_to(repo_root())
     except (OSError, ValueError):
         return False

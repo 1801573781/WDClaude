@@ -89,7 +89,9 @@ def resolve_asr_route(global_cfg) -> AsrRoute:
             f"服务商节 {provider!r} 缺少 api_key 或 base_url（模型名取 asr.model={model!r}）"
         )
     if endpoint == "":
-        endpoint = base_url.rstrip("/") + "/audio/transcriptions"
+        # TokenHub 混元同步语音识别默认路径（接口路径而非模型名；
+        # 模型标识仅从 asr.model 配置读取，不在代码里硬编码）
+        endpoint = base_url.rstrip("/") + "/v1/tenlai/asrproxy/hy/sentence_recognition"
     return AsrRoute(
         provider=provider,
         model=model or model_name,
@@ -143,19 +145,55 @@ def _write_cache(key: str, text: str) -> None:
         pass
 
 
+class AsrServiceError(RuntimeError):
+    """ASR 服务返回错误（配额/鉴权/参数等问题），绝不可把错误消息当成识别文本。"""
+
+
+def _check_error_structure(data) -> None:
+    """识别并抛出服务端错误结构（TokenHub / 腾讯云 API / 常见网关格式）。"""
+    if not isinstance(data, dict):
+        return
+    err = data.get("error")
+    if isinstance(err, dict):
+        msg = err.get("message_zh") or err.get("message") or json.dumps(err, ensure_ascii=False)
+        code = err.get("code") or err.get("type") or ""
+        raise AsrServiceError(
+            f"ASR 服务错误（{code}）: {msg}"
+            + ("。请到腾讯云控制台 > TokenHub 在线推理服务开通后付费/领取额度。" if str(code) == "401007" else "")
+        )
+    resp = data.get("Response")
+    if isinstance(resp, dict) and isinstance(resp.get("Error"), dict):
+        e = resp["Error"]
+        raise AsrServiceError(
+            f"ASR 服务错误（{e.get('Code')}）: {e.get('Message')}"
+        )
+
+
 def _parse_response(raw_text: str) -> str:
-    """解析服务端响应：优先提取 text；若返回分段结构则按行拼接。"""
+    """解析服务端响应：提取 recognition text；错误结构一律抛 AsrServiceError。"""
     try:
         data = json.loads(raw_text)
     except Exception:  # noqa: BLE001
-        return str(raw_text or "").strip()
+        text = str(raw_text or "").strip()
+        if text.startswith("{") and ("error" in text.lower() or "Error" in text):
+            raise AsrServiceError(f"ASR 服务返回未知错误结构: {text[:300]}")
+        return text
+
+    _check_error_structure(data)
+
     if isinstance(data, dict):
+        # TokenHub 混元返回：output.text
+        output = data.get("output")
+        if isinstance(output, dict):
+            t = output.get("text")
+            if isinstance(t, str) and t.strip():
+                return t.strip()
         for key in ("text", "transcript", "result", "content"):
             v = data.get(key)
             if isinstance(v, str) and v.strip():
                 return v.strip()
-        segs = data.get("segments") or data.get("sentences") or data.get("result")
-        if isinstance(segs, list):
+        segs = data.get("segments") or data.get("sentences")
+        if isinstance(segs, list) and segs:
             parts = []
             for s in segs:
                 if isinstance(s, dict):
@@ -166,6 +204,15 @@ def _parse_response(raw_text: str) -> str:
                     parts.append(s)
             if parts:
                 return "".join(parts).strip()
+        # 腾讯云 SentenceRecognition 风格：Response.Result
+        resp = data.get("Response")
+        if isinstance(resp, dict):
+            for key in ("Result", "Text", "text"):
+                v = resp.get(key)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+        if data.get("status") in ("failed", "error"):
+            raise AsrServiceError(f"ASR 任务失败: {json.dumps(data, ensure_ascii=False)[:300]}")
     if isinstance(data, list):
         parts = []
         for s in data:
@@ -173,30 +220,54 @@ def _parse_response(raw_text: str) -> str:
                 parts.append(str(s.get("text")))
         if parts:
             return "".join(parts).strip()
-    return str(data).strip() if data else ""
+    if data:
+        raise AsrServiceError(f"ASR 服务返回无法识别的响应: {json.dumps(data, ensure_ascii=False)[:300]}")
+    return ""
+
+
+def _resolve_api_key(route: AsrRoute) -> str:
+    """取密钥：Tencent 混元专用环境变量 → 服务商 api_key（配置驱动）。"""
+    import os
+
+    if "tencent" in str(route.provider or "").lower() or "hunyuan" in str(route.provider or "").lower():
+        env_key = os.environ.get("TENCENT_HUNYUAN_API_KEY", "").strip()
+        if env_key:
+            return env_key
+    return route.api_key
 
 
 def _call_once(slice_path: Path, route: AsrRoute, hotwords: list[str]) -> str:
-    """对单个 WAV 分片调用 ASR（multipart 上传）。"""
+    """对单个 WAV 分片调用 ASR（TokenHub 同步接口，JSON + base64 音频）。
+
+    约束：音频单次 ≤60 秒、base64 后 ≤3MB（由 VAD 分片与时长上限保证）。
+    """
+    import base64
+
     import httpx
 
-    headers = {"Authorization": f"Bearer {route.api_key}"}
-    data = {
-        "model": route.model,
-        "language": route.language,
+    raw = slice_path.read_bytes()
+    b64 = base64.b64encode(raw).decode("ascii")
+    headers = {
+        "Authorization": f"Bearer {_resolve_api_key(route)}",
+        "Content-Type": "application/json",
     }
-    if hotwords:
-        data["hotwords"] = ",".join(hotwords)
+    body = {
+        "model": route.model,
+        "source_type": 1,               # 1 = 本地语音数据（post body base64）
+        "data": b64,
+        "data_len": len(raw),           # data_len 是编码前字节数
+        "voice_encode_format": "wav",
+    }
+    # 注：TokenHub 混元同步接口的请求体未文档化临时热词字段，这里不附加
+    # 未列出的参数（避免网关以未知参数报错）；热词仍参与缓存键与本地过滤。
     try:
-        with open(slice_path, "rb") as fp:
-            files = {"file": (slice_path.name, fp, "audio/wav")}
-            with httpx.Client(timeout=route.timeout, trust_env=False) as client:
-                resp = client.post(route.endpoint, headers=headers, data=data, files=files)
+        with httpx.Client(timeout=route.timeout, trust_env=False) as client:
+            resp = client.post(route.endpoint, headers=headers, json=body)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"ASR 请求失败（{route.endpoint}）: {exc}") from exc
     if resp.status_code >= 400:
-        raise RuntimeError(
-            f"ASR 服务返回错误 {resp.status_code}（{route.endpoint}）: {resp.text[:300]}"
+        raise AsrServiceError(
+            f"ASR 服务返回错误 {resp.status_code}（{route.endpoint}）: {resp.text[:500]}"
         )
     return _parse_response(resp.text)
 
@@ -280,6 +351,18 @@ def transcribe_file(
     _, duration_ms = extract_wav(source, wav_path, check_interrupt=check_interrupt)
     arr, rate = read_wav_mono(wav_path)
     segments = split_segments(arr, rate, merge_gap_ms=merge_gap, max_segment_ms=max_seg)
+    # 时间锚点叠加音轨相对视频原点的偏移（spec 4.1 统一时间轴）：
+    # VAD 分片的时间是以音频流起点为 0 的，落到视频坐标系要加 audio_offset_ms
+    try:
+        from wdclaude.video.probe import probe as _probe
+
+        off_ms = int(getattr(_probe(source), "audio_offset_ms", 0) or 0)
+    except Exception:  # noqa: BLE001
+        off_ms = 0
+    if off_ms > 0:
+        for seg in segments:
+            seg.t0_ms += off_ms
+            seg.t1_ms += off_ms
     transcript = transcribe_segments(
         wav_path, segments, arr, rate, route,
         hotwords=hotwords, on_progress=on_progress, check_interrupt=check_interrupt,

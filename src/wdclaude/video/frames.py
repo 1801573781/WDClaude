@@ -120,6 +120,7 @@ def scan_frames(
     frame_height: int = 720,
     jpeg_quality: int = 80,
     sample_max_edge: int = 320,
+    max_static_interval_ms: int = 2000,
     on_progress=None,
     check_interrupt=None,
 ) -> FrameScan:
@@ -148,13 +149,11 @@ def scan_frames(
 
         last_hash = ""
         last_small = None
+        last_small_size = (0, 0)
         last_frame_img = None
         last_ts_ms = 0
         last_saved: Frame | None = None
-        pending_save: Frame | None = None
-        seq = 0
-        total_hint = 0
-        for i, frame in enumerate(container.decode(stream)):
+        for frame in container.decode(stream):
             if check_interrupt is not None and check_interrupt():
                 break
             if frame.pts is None and tb is None:
@@ -166,14 +165,12 @@ def scan_frames(
             if img.size[0] <= 0 or img.size[1] <= 0:
                 continue
 
-            # 小图用于去重和帧差
-            small = img.resize(
-                (
-                    max(1, int(img.size[0] * min(1.0, sample_max_edge / max(img.size)))) if False else
-                    min(img.size[0], sample_max_edge),
-                    min(img.size[1], sample_max_edge),
-                )
-            )
+            # 小图用于去重和帧差（保持宽高比，bbox 反算才不错位）
+            small = _small_copy(img, sample_max_edge)
+            small_size = small.size
+            sx = small_size[0] / float(max(1, img.size[0]))
+            sy = small_size[1] / float(max(1, img.size[1]))
+            small_min_area = max(1, int(change_bbox_min_area * sx * sy))
             cur_hash = _dhash(small)
             changed = False
             if last_hash:
@@ -183,24 +180,37 @@ def scan_frames(
             else:
                 changed = True
 
+            # 静态画面强制采样：画面长时间无变化（人说话、指屏幕但没动）时，
+            # 每 max_static_interval_ms 保留一帧，保证语音时间窗内也有真实时刻的画面
+            static_forced = False
+            if not changed and max_static_interval_ms > 0 and last_saved is not None:
+                if ts_ms - last_ts_ms >= max_static_interval_ms:
+                    static_forced = True
+                    changed = True
+
             if changed:
-                if pending_save is not None and last_saved is None:
-                    # 首个关键帧：直接保存
-                    pass
-                seq += 1
                 fname = f"f_{ts_ms:06d}.jpg"
                 frame_path = out_dir / fname
                 w, h = _fit_jpeg(img, frame_path, frame_width, frame_height, jpeg_quality)
                 new_frame = Frame(id=f"F{len(scan.frames) + 1}", t_ms=ts_ms, path=str(frame_path).replace("\\", "/"), width=w, height=h)
                 scan.frames.append(new_frame)
 
-                # 变化事件：与上一保留帧比较，定位变化区域
-                if last_frame_img is not None and last_small is not None:
-                    bbox, area = _diff_bbox(last_small, small, change_bbox_min_area, np)
-                    if bbox is not None:
+                # 变化事件：仅对真实变化（非静态强制采样）定位变化区域
+                if (not static_forced) and last_frame_img is not None and last_small is not None:
+                    bbox_small, area_small = _diff_bbox(last_small, small, small_min_area, np)
+                    if bbox_small is not None:
+                        # 换算回原图像素坐标（供证据文本与裁剪使用）
+                        ow, oh = img.size
+                        bbox = (
+                            int(bbox_small[0] / max(1, small_size[0]) * ow),
+                            int(bbox_small[1] / max(1, small_size[1]) * oh),
+                            int(bbox_small[2] / max(1, small_size[0]) * ow),
+                            int(bbox_small[3] / max(1, small_size[1]) * oh),
+                        )
+                        area = int(area_small / max(1e-6, sx * sy))
                         crop_path = out_dir / f"c_{ts_ms:06d}.jpg"
                         try:
-                            _save_bbox_crop(img, bbox, crop_path, frame_width, frame_height, jpeg_quality)
+                            _save_bbox_crop(img, bbox, crop_path, (ow, oh), frame_width, frame_height, jpeg_quality)
                         except Exception:  # noqa: BLE001
                             crop_path = None
                         prev_frame_path = last_saved.path if last_saved is not None else ""
@@ -217,6 +227,7 @@ def scan_frames(
 
                 last_hash = cur_hash
                 last_small = small
+                last_small_size = small_size
                 last_frame_img = img
                 last_ts_ms = ts_ms
                 last_saved = new_frame
@@ -228,9 +239,6 @@ def scan_frames(
                         pass
                 if len(scan.frames) >= max_frames:
                     break
-            else:
-                # 未变化：滚动更新（保持 last_small 为最新画面）
-                pass
     finally:
         try:
             container.close()
@@ -239,6 +247,15 @@ def scan_frames(
 
     scan.fps_used = 0.0
     return scan
+
+
+def _small_copy(img, max_edge: int):
+    """等比缩小到最长边不超过 max_edge（用于去重/帧差采样）。"""
+    w, h = img.size
+    scale = min(1.0, float(max_edge) / max(1, max(w, h)))
+    if scale >= 1.0:
+        return img
+    return img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
 
 
 def _stream_start_seconds(stream) -> float:
@@ -252,7 +269,11 @@ def _stream_start_seconds(stream) -> float:
 
 
 def _diff_bbox(small_a, small_b, min_area: int, np) -> tuple[tuple[int, int, int, int] | None, int]:
-    """帧差得到变化区域 bbox（小图坐标系）。"""
+    """帧差得到变化区域 bbox（小图坐标系）。
+
+    返回的 bbox 是「小图像素坐标」，调用方换算回原图；min_area 由调用方
+    按小图缩放比例折算后传入。
+    """
     try:
         a = np.asarray(small_a.convert("L"), dtype=float)
         b = np.asarray(small_b.convert("L"), dtype=float)
@@ -268,7 +289,6 @@ def _diff_bbox(small_a, small_b, min_area: int, np) -> tuple[tuple[int, int, int
             return None, 0
         x0, x1 = int(xs.min()), int(xs.max())
         y0, y1 = int(ys.min()), int(ys.max())
-        # 扩边并裁剪到小图范围
         h, w = mask.shape
         x0 = max(0, x0 - 2)
         y0 = max(0, y0 - 2)
@@ -279,23 +299,15 @@ def _diff_bbox(small_a, small_b, min_area: int, np) -> tuple[tuple[int, int, int
         return None, 0
 
 
-def _save_bbox_crop(img, bbox_small, out_path: Path, frame_width: int, frame_height: int, quality: int) -> None:
-    """按 bbox（小图坐标）裁剪原图对应区域并保存特写。"""
+def _save_bbox_crop(img, bbox, out_path: Path, small_size: tuple, frame_width: int, frame_height: int, quality: int) -> None:
+    """按 bbox（原图像素坐标）裁剪原图对应区域并保存特写。"""
     try:
         sw, sh = img.size
-        # 小图与实际原图的缩放比例（scan 时按最长边不超过 sample_max_edge，需按当前图还原）
-        # 这里用比例换算：bbox 在小图坐标系中的相对位置
-        small_w = min(sw, 320)
-        small_h = min(sh, 320)
-        x0, y0, x1, y1 = bbox_small
-        rx0 = int(x0 / max(1, small_w) * sw)
-        ry0 = int(y0 / max(1, small_h) * sh)
-        rx1 = int(x1 / max(1, small_w) * sw)
-        ry1 = int(y1 / max(1, small_h) * sh)
-        rx0 = max(0, rx0 - 12)
-        ry0 = max(0, ry0 - 12)
-        rx1 = min(sw, rx1 + 12)
-        ry1 = min(sh, ry1 + 12)
+        x0, y0, x1, y1 = bbox
+        rx0 = max(0, int(x0) - 12)
+        ry0 = max(0, int(y0) - 12)
+        rx1 = min(sw, int(x1) + 12)
+        ry1 = min(sh, int(y1) + 12)
         if rx1 - rx0 < 4 or ry1 - ry0 < 4:
             return
         crop = img.crop((rx0, ry0, rx1, ry1))

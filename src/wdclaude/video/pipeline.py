@@ -258,7 +258,7 @@ def build_evidence(
     def _interrupted() -> bool:
         return bool(check_interrupt and check_interrupt())
 
-    _progress("探测流信息", 0.02)
+    _progress("读取视频信息", 0.02)
     info = probe(src)
 
     work = work_dir_for(src)
@@ -273,7 +273,7 @@ def build_evidence(
 
     # ---------- 第三层：画面（先抽帧，后面与语音配对） ----------
     frames_cfg = _cfg(cfg, "frames")
-    _progress("分析画面", 0.1)
+    _progress("分析画面变化", 0.1)
     scan = None
     try:
         from wdclaude.video.frames import scan_frames
@@ -285,10 +285,11 @@ def build_evidence(
             scene_threshold=float(_cfg(frames_cfg, "scene_threshold", 0.35) or 0.35),
             change_bbox_min_area=int(_cfg(frames_cfg, "change_bbox_min_area", 400) or 400),
             max_frames=int(_cfg(cfg, "max_scan_frames", 160) or 160),
+            max_static_interval_ms=int(_cfg(cfg, "max_static_interval_ms", 2000) or 2000),
             frame_width=int(_cfg(_cfg(cfg, "inject"), "frame_width", 1280) or 1280),
             frame_height=int(_cfg(_cfg(cfg, "inject"), "frame_height", 720) or 720),
             jpeg_quality=int(_cfg(_cfg(cfg, "inject"), "jpeg_quality", 80) or 80),
-            on_progress=lambda p: _progress("分析画面", 0.1 + 0.3 * float(p)),
+            on_progress=lambda p: _progress("分析画面变化", 0.1 + 0.3 * float(p)),
             check_interrupt=_interrupted,
         )
     except Exception as exc:  # noqa: BLE001
@@ -306,7 +307,7 @@ def build_evidence(
     # ---------- 第二层：音轨 → ASR ----------
     segment_texts: list[tuple[int, int, str]] = []
     if info.has_audio:
-        _progress("识别语音", 0.45)
+        _progress("识别语音内容", 0.45)
         try:
             from wdclaude.audio.asr import transcribe_file
 
@@ -326,7 +327,7 @@ def build_evidence(
                 src,
                 global_cfg,
                 hotwords=hotwords,
-                on_progress=lambda p: _progress("识别语音", 0.45 + 0.35 * float(p)),
+                on_progress=lambda p: _progress("识别语音内容", 0.45 + 0.35 * float(p)),
                 check_interrupt=_interrupted,
             )
             for ts in transcript:
@@ -335,10 +336,10 @@ def build_evidence(
             ev.asr_error = str(exc)
             logger.warning(f"语音识别失败（保留画面证据）: {exc}")
     else:
-        _progress("无音轨，跳过语音识别", 0.5)
+        _progress("无音轨，跳过语音", 0.5)
 
     # ---------- 第四层：证据对装配 ----------
-    _progress("装配证据", 0.85)
+    _progress("整理画面证据", 0.85)
     evidence_cfg = _cfg(cfg, "evidence")
     before_ms = int(_cfg(evidence_cfg, "window_before_ms", 1500) or 1500)
     after_ms = int(_cfg(evidence_cfg, "window_after_ms", 1500) or 1500)
@@ -360,7 +361,8 @@ def build_evidence(
     ev.utterances = utterances
 
     # 无音轨或 ASR 失败时，也给出整段画面概要（不阻断）
-    _progress("完成", 1.0)
+    # 空 stage 表示「进度阶段结束」，前端回到耗时显示
+    _progress("", 1.0)
     ev.summary = _evidence_summary(ev)
     try:
         enforce_quota(int(_cfg(cfg, "max_store_mb", 2048) or 2048), keep_dirs={str(work)})

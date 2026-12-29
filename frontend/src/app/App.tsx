@@ -574,9 +574,7 @@ export default function App() {
                 <span className={`dot ${running ? 'warn' : 'ok'}`} />
               )}
               {thinking
-                ? progress?.stage
-                  ? `${progress.stage}… ${Math.round(progress.pct * 100)}%`
-                  : `正在思考… ${thinkSeconds}秒`
+                ? `正在思考… ${thinkSeconds}秒${progress?.stage ? ` · ${progress.stage} ${Math.round(progress.pct * 100)}%` : ''}`
                 : statusLabel}
             </span>
             <span className="spacer" />

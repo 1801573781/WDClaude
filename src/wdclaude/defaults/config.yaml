@@ -131,6 +131,7 @@ video:
   vad_merge_gap_ms: 1200          # VAD 静音切分阈值
   max_segment_ms: 240000          # 单 ASR 分片上限（混元 5 分钟内留余量）
   max_scan_frames: 160            # 单视频最多保留关键帧数
+  max_static_interval_ms: 2000    # 静态画面强制采样间隔（画面不变时也每 2s 留一帧）
   hotwords:
     enabled: true
     max_count: 128

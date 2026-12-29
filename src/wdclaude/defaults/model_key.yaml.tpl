@@ -150,3 +150,18 @@ simple_chat:
   extra_body:
     thinking:
       type: "disabled"
+
+# ===== ASR 语音识别路由（视频/音频输入，spec/video_audio_spec.md 9.2）=====
+# 模型与端点全部在此配置，代码不硬编码模型名。
+# 腾讯混元 ASR 走 TokenHub（Bearer 密钥，sk- 开头），不是云 API SecretId/SecretKey。
+asr:
+  provider: "tencent_hunyuan"       # 指向下方服务商节名
+  model: "hy-asr-3.0"               # 混元 ASR 模型标识
+  endpoint: ""                      # 留空 = <base_url>/v1/tenlai/asrproxy/hy/sentence_recognition
+  language: "zh"
+  timeout: 60
+
+tencent_hunyuan:
+  api_key: "***"
+  base_url: "https://tokenhub.tencentmaas.com"
+  model_name: "hy-asr-3.0"

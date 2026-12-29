@@ -195,11 +195,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         set({ running: false, status: 'idle', progress: null })
       }
       if (event.type === 'progress') {
+        const stage = String(event.payload?.stage ?? '')
+        // 空 stage 表示阶段结束（如视频证据处理完毕），清空进度回到耗时显示
         set({
-          progress: {
-            stage: String(event.payload?.stage ?? ''),
-            pct: Number(event.payload?.pct ?? 0) || 0,
-          },
+          progress: stage
+            ? { stage, pct: Number(event.payload?.pct ?? 0) || 0 }
+            : null,
         })
       }
       if (event.type === 'todo_update') {
