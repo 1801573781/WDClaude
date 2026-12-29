@@ -37,12 +37,21 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: '已取消',
 }
 
+// 统计字段的中文标签：面板直接展示中文，不再暴露 layer1_entries 这类内部键名
 const STAT_LABELS: Record<string, string> = {
   total: '总数',
   count: '数量',
-  layer0: 'Layer0',
-  layer1: 'Layer1',
-  layer2: 'Layer2',
+  backend: '存储方式',
+  layer1_entries: '记忆总条数',
+  layer1_lines: '索引文件行数',
+  layer1_tokens: '索引估算词元',
+  metadata_entries: '元数据条目数',
+  unconsumed: '待消费',
+  unevolved: '待进化条数',
+  compaction_logs: '整理记录条数',
+  evolution_logs: '进化记录条数',
+  md_total: '会话日志总数',
+  md_extracted: '已提取会话',
   md_pending: '待提取会话',
   raw_pending: '待提取',
   size: '大小',
@@ -188,6 +197,8 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
   const [fileMessage, setFileMessage] = useState('')
   const [recallQuery, setRecallQuery] = useState('')
   const [recallResult, setRecallResult] = useState<any>(null)
+  // 记忆长耗时操作（提取/整理/进化，整理一次要 20 秒以上）的执行中状态
+  const [memBusy, setMemBusy] = useState('')
   const [copyMenu, setCopyMenu] = useState<CopyMenuState | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   // 产物记录移除（store 动作：调用后端接口并同步本会话产物列表）
@@ -213,6 +224,17 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
       notify(`${label}成功`, true)
     } catch (error: any) {
       notify(error?.message || `${label}失败`, false)
+    }
+  }
+
+  /** 记忆长耗时操作：执行期间显示进行中文案并禁用按钮，避免点了没反应。 */
+  const runMemoryAction = async (label: string, name: string) => {
+    if (memBusy) return
+    setMemBusy(label)
+    try {
+      await runAction(label, () => Rest.memoryAction(name))
+    } finally {
+      setMemBusy('')
     }
   }
 
@@ -615,17 +637,33 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
         {tab === '记忆' && (
           <div>
             <div className="panel-actions">
-              <button onClick={() => load('记忆')} disabled={loading}>
+              <button onClick={() => load('记忆')} disabled={loading || Boolean(memBusy)}>
                 刷新
               </button>
-              <button onClick={() => runAction('提取', () => Rest.memoryAction('extract'))}>提取</button>
-              <button onClick={() => runAction('整理', () => Rest.memoryAction('compaction'))}>
+              <button
+                onClick={() => void runMemoryAction('提取', 'extract')}
+                disabled={Boolean(memBusy)}
+              >
+                提取
+              </button>
+              <button
+                onClick={() => void runMemoryAction('整理', 'compaction')}
+                disabled={Boolean(memBusy)}
+              >
                 整理
               </button>
-              <button onClick={() => runAction('进化', () => Rest.memoryAction('evolution'))}>
+              <button
+                onClick={() => void runMemoryAction('进化', 'evolution')}
+                disabled={Boolean(memBusy)}
+              >
                 进化
               </button>
             </div>
+            {memBusy && (
+              <div className="info-line">
+                正在{memBusy}记忆… 后端执行中，请稍候（整理一次通常需要 20 秒以上）
+              </div>
+            )}
             <div className="panel-block">
               <h4>记忆概览</h4>
               {loading && <div className="info-line">加载中…</div>}

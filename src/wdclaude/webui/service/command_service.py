@@ -77,7 +77,12 @@ class CommandService:
         result["command"] = cmd
         result["started_at"] = started
         result["ended_at"] = _now_iso()
-        result["duration_ms"] = int((time.time() - t0) * 1000)
+        duration_ms = int((time.time() - t0) * 1000)
+        result["duration_ms"] = duration_ms
+        # 统一补充耗时行：所有命令的结果都带上「耗时」，不再只有整理命令才有
+        text = str(result.get("text") or "").strip()
+        if text and "耗时" not in text:
+            result["text"] = f"{text}\n  耗时：{_format_duration_text(duration_ms)}"
         return result
 
     def _dispatch(
@@ -94,11 +99,16 @@ class CommandService:
             "/mem": {
                 "show": self._mem_show,
                 "extract": self._mem_extract,
+                "ext": self._mem_extract,
                 "compaction": self._mem_compaction,
+                "com": self._mem_compaction,
                 "evolution": self._mem_evolution,
+                "evo": self._mem_evolution,
                 "rt": self._mem_recall,
                 "embedding": self._mem_embedding,
+                "emb": self._mem_embedding,
                 "remove": self._mem_remove,
+                "rm": self._mem_remove,
             },
             "/bug": {
                 "show": self._bug_show,
@@ -133,7 +143,18 @@ class CommandService:
             from ...memory_ex.factory import create_memory  # type: ignore
             from ...utility.config_loader import global_cfg  # type: ignore
 
-            return create_memory(global_cfg)
+            memory = create_memory(global_cfg)
+            # 注入 LLM 调用函数：不注入时整理/进化的「LLM 辅助环节」
+            #（语义合并、模式归纳）会因 _llm_chat_fn 为 None 被整体跳过，
+            # 只剩规则合并，表现为「瞬间完成、实际什么都没做」。
+            if memory is not None and hasattr(memory, "set_llm_chat_fn"):
+                try:
+                    from ...query import chat_llm  # type: ignore
+
+                    memory.set_llm_chat_fn(chat_llm.simple_chat)
+                except Exception:  # noqa: BLE001
+                    pass
+            return memory
         except Exception:  # noqa: BLE001
             return None
 
@@ -154,11 +175,12 @@ class CommandService:
         if memory is None:
             return {"ok": False, "summary": "记忆模块不可用", "text": "记忆模块不可用"}
         result = memory.extract() if hasattr(memory, "extract") else {}
+        data = result if isinstance(result, dict) else {"result": result}
         return {
             "ok": True,
             "summary": "记忆提取完成",
-            "data": result if isinstance(result, dict) else {"result": result},
-            "text": "记忆提取完成",
+            "data": data,
+            "text": _format_extract_text(data),
         }
 
     def _mem_compaction(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -167,11 +189,34 @@ class CommandService:
             return {"ok": False, "summary": "记忆模块不可用", "text": "记忆模块不可用"}
         fn = getattr(memory, "compact_detailed", None) or getattr(memory, "compact", None)
         result = fn() if callable(fn) else {}
+        data = result if isinstance(result, dict) else {"result": result}
+        merged = int(data.get("merged", 0) or 0)
+        evicted = int(data.get("evicted", 0) or 0)
+        before = data.get("layer1_before", 0)
+        after = data.get("layer1_after", 0)
+        duration = data.get("duration_ms", 0)
+        skipped = bool(data.get("skipped"))
+        reduction = int(data.get("reduction", max(0, int(before or 0) - int(after or 0))) or 0)
+        # 文案面向普通用户：不再出现「Layer 1」「xxx ms」这类内部术语，
+        # 统一说「记忆条数」「秒/毫秒」
+        if skipped:
+            head = "记忆整理跳过：上次整理后记忆内容没有变化"
+            count_line = f"  当前记忆条数：{before} 条"
+        else:
+            parts = []
+            if reduction > 0:
+                parts.append(f"合并减少 {reduction} 条")
+            if evicted > 0:
+                parts.append(f"淘汰 {evicted} 条")
+            head = "记忆整理完成：" + ("，".join(parts) if parts else "没有需要合并或淘汰的记忆")
+            count_line = f"  记忆条数：{before} 条 → {after} 条"
+        duration_text = _format_duration_text(duration)
+        text = f"{head}\n{count_line}\n  耗时：{duration_text}"
         return {
             "ok": True,
-            "summary": "记忆整理完成",
-            "data": result if isinstance(result, dict) else {"result": result},
-            "text": "记忆整理完成",
+            "summary": head,
+            "data": data,
+            "text": text,
         }
 
     def _mem_evolution(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -180,11 +225,13 @@ class CommandService:
             return {"ok": False, "summary": "记忆模块不可用", "text": "记忆模块不可用"}
         fn = getattr(memory, "evolve", None)
         result = fn() if callable(fn) else {}
+        data = result if isinstance(result, dict) else {"result": result}
+        text = _format_evolution_text(data)
         return {
             "ok": True,
-            "summary": "记忆进化完成",
-            "data": result if isinstance(result, dict) else {"result": result},
-            "text": "记忆进化完成",
+            "summary": text.splitlines()[0] if text else "记忆进化完成",
+            "data": data,
+            "text": text,
         }
 
     def _mem_recall(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -197,11 +244,12 @@ class CommandService:
             return {"ok": False, "summary": "当前记忆后端不支持召回测试", "text": "不支持召回测试"}
         result = fn(query)
         data = result if isinstance(result, dict) else {"result": repr(result)}
+        text = _format_recall_text(query, result)
         return {
             "ok": True,
             "summary": f"召回测试：{query[:40]}",
             "data": data,
-            "text": f"召回测试完成（query={query}）",
+            "text": text,
         }
 
     def _mem_embedding(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -211,11 +259,17 @@ class CommandService:
             run_embedding = getattr(memory_embedding, "run_embedding", None)
             if callable(run_embedding):
                 result = run_embedding()
+                if isinstance(result, str) and result.strip():
+                    text = result.strip()
+                elif isinstance(result, dict):
+                    text = _format_kv("向量化完成", result)
+                else:
+                    text = "向量化完成"
                 return {
                     "ok": True,
                     "summary": "向量化完成",
                     "data": result if isinstance(result, dict) else {"result": result},
-                    "text": "向量化完成",
+                    "text": text,
                 }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "summary": f"向量化不可用：{exc}", "text": f"向量化不可用：{exc}"}
@@ -229,11 +283,21 @@ class CommandService:
         if not callable(fn):
             return {"ok": False, "summary": "当前后端不支持清除", "text": "不支持清除记忆"}
         result = fn()
+        data = result if isinstance(result, dict) else {"result": result}
+        lines = ["记忆已清除"]
+        if isinstance(data, dict):
+            total = data.get("total") or data.get("layer1_entries")
+            if total is not None:
+                lines.append(f"  清除条数：{total}")
+            for key, label in (("layer1_entries", "正式记忆"), ("metadata_entries", "元数据条目")):
+                value = data.get(key)
+                if value:
+                    lines.append(f"  {label}：{value}")
         return {
             "ok": True,
             "summary": "记忆已清除",
-            "data": result if isinstance(result, dict) else {"result": result},
-            "text": "记忆已清除",
+            "data": data,
+            "text": "\n".join(lines),
         }
 
     # ---------- Bug 库 ----------
@@ -265,11 +329,13 @@ class CommandService:
             return {"ok": False, "summary": "Bug 库不可用", "text": "Bug 库不可用"}
         fn = getattr(base, "extract_from_md_logs", None)
         result = fn() if callable(fn) else {}
+        data = result if isinstance(result, dict) else {"result": result}
+        text = _format_bug_extract_text(data)
         return {
             "ok": True,
-            "summary": "Bug 提取完成",
-            "data": result if isinstance(result, dict) else {"result": result},
-            "text": "Bug 提取完成",
+            "summary": text.splitlines()[0] if text else "Bug 提取完成",
+            "data": data,
+            "text": text,
         }
 
     def _bug_recall(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -280,11 +346,12 @@ class CommandService:
         if not callable(fn):
             return {"ok": False, "summary": "Bug 库不支持召回", "text": "Bug 库不支持召回"}
         result = fn(arg)
+        text = _format_recall_text(arg, result)
         return {
             "ok": True,
             "summary": f"Bug 召回：{arg[:40]}",
             "data": result if isinstance(result, dict) else {"result": repr(result)},
-            "text": f"Bug 召回完成（query={arg}）",
+            "text": text,
         }
 
     def _bug_remove(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -434,6 +501,142 @@ class CommandService:
         }
 
 
+def _format_extract_text(data: Dict[str, Any]) -> str:
+    """记忆提取结果文案（与 CLI 输出口径一致）。"""
+    if data.get("skipped"):
+        return f"记忆提取跳过：{data.get('reason') or '无可提取内容'}"
+    processed = int(data.get("processed", 0) or 0)
+    extracted = int(data.get("extracted", 0) or 0)
+    archived = int(data.get("marked_processed", 0) or 0)
+    lines = [
+        "记忆提取完成",
+        f"  处理日志：{processed} 个",
+        f"  提取记忆：{extracted} 条",
+        f"  标记已处理：{archived} 个",
+    ]
+    for key, label in (
+        ("filtered", "前置过滤"), ("llm_none", "LLM判定无价值"),
+        ("timeout", "超时"), ("empty_response", "空响应"), ("error", "调用异常"),
+    ):
+        value = int(data.get(key, 0) or 0)
+        if value:
+            lines.append(f"  {label}：{value} 个")
+    return "\n".join(lines)
+
+
+def _format_evolution_text(data: Dict[str, Any]) -> str:
+    """记忆进化结果文案（与 CLI 输出口径一致）。"""
+    if data.get("skipped"):
+        reason = data.get("reason") or ""
+        if reason == "insufficient_accumulation":
+            count = data.get("unevolved_count", 0)
+            return f"记忆进化跳过：待进化记录不足（当前 {count} 条，未达到积累量阈值）"
+        return f"记忆进化跳过：{reason or '无可进化内容'}"
+    inner = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+    lines = [
+        "记忆进化完成",
+        f"  消费记录：{int(inner.get('layer0_consumed', 0) or 0)} 条",
+        f"  生成认知：{int(inner.get('evolutions_generated', 0) or 0)} 条",
+        f"  模式识别：{int(inner.get('patterns_found', 0) or 0)} 个",
+        f"  矛盾解决：{int(inner.get('conflicts_resolved', 0) or 0)} 个",
+        f"  归纳规则：{int(inner.get('generalizations_found', 0) or 0)} 条",
+        f"  趋势洞察：{int(inner.get('trends_found', 0) or 0)} 个",
+    ]
+    for evo in (data.get("evolutions") or [])[:5]:
+        conclusion = str(evo.get("conclusion") or "").strip()
+        if conclusion:
+            lines.append(f"  - [{evo.get('type', '')}] {conclusion[:80]}")
+    return "\n".join(lines)
+
+
+def _format_bug_extract_text(data: Dict[str, Any]) -> str:
+    """Bug 提取结果文案。"""
+    if data.get("skipped"):
+        return f"Bug 提取跳过：{data.get('reason') or '无可提取内容'}"
+    lines = [
+        "Bug 提取完成",
+        f"  处理日志：{int(data.get('processed', 0) or 0)} 个",
+        f"  新增Bug：{int(data.get('extracted', 0) or 0)} 条",
+    ]
+    for key, label in (
+        ("skipped", "跳过"), ("llm_none", "LLM判定无Bug"), ("timeout", "超时"),
+        ("empty_response", "空响应"), ("error", "调用异常"),
+    ):
+        value = int(data.get(key, 0) or 0)
+        if value:
+            lines.append(f"  {label}：{value} 个")
+    return "\n".join(lines)
+
+
+# 结构化结果键名 → 中文标签（各命令 kv 输出共用，不再暴露内部字段名）
+_KV_LABELS: Dict[str, str] = {
+    "backend": "存储方式",
+    "layer1_entries": "记忆总条数",
+    "layer1_lines": "索引文件行数",
+    "layer1_tokens": "索引估算词元",
+    "metadata_entries": "元数据条目数",
+    "unconsumed": "待消费",
+    "unevolved": "待进化条数",
+    "compaction_logs": "整理记录条数",
+    "evolution_logs": "进化记录条数",
+    "md_total": "会话日志总数",
+    "md_extracted": "已提取会话",
+    "md_pending": "待提取会话",
+    "prompt_cache_hit": "输入(缓存命中)",
+    "prompt_cache_miss": "输入(未命中)",
+    "completion_tokens": "输出词元",
+    "total": "合计",
+    "stats_dir": "统计目录",
+    "files": "文件数",
+    "code": "代码行",
+    "blank": "空行",
+    "comment": "注释行",
+}
+
+
+def _format_recall_text(query: str, result: Any) -> str:
+    """召回测试结果文案：给出策略、命中条数与条目摘要。"""
+    if isinstance(result, list):
+        lines = [f"召回测试完成（查询：{query}），命中 {len(result)} 条"]
+        for i, item in enumerate(result[:5], 1):
+            if isinstance(item, dict):
+                title = item.get("title") or item.get("content") or item.get("summary") or ""
+                module = item.get("module") or ""
+                lines.append(f"  [{i}] {module + ' ' if module else ''}{str(title)[:80]}")
+            else:
+                lines.append(f"  [{i}] {str(item)[:80]}")
+        return "\n".join(lines)
+    if hasattr(result, "strategy_desc"):
+        stages = getattr(result, "stages", []) or []
+        stage_desc = "，".join(
+            f"{getattr(s, 'stage_name', '')} {getattr(s, 'count', 0)} 条" for s in stages
+        )
+        lines = [
+            f"召回测试完成（查询：{query}）",
+            f"  策略：{getattr(result, 'strategy_desc', '')}",
+            f"  命中：{getattr(result, 'final_count', 0)} 条",
+        ]
+        if stage_desc:
+            lines.append(f"  各阶段：{stage_desc}")
+        for i, item in enumerate((getattr(result, "final_items", []) or [])[:5], 1):
+            if isinstance(item, dict):
+                lines.append(f"  [{i}] {str(item.get('content') or '')[:80]}")
+        return "\n".join(lines)
+    return f"召回测试完成（查询：{query}）"
+
+
+def _format_duration_text(duration_ms: Any) -> str:
+    """耗时文案：≥1 秒显示「毫秒 ms（X.XXX 秒）」，不足 1 秒只显示毫秒。"""
+    try:
+        ms = int(duration_ms or 0)
+    except (TypeError, ValueError):
+        ms = 0
+    if ms >= 1000:
+        seconds = f"{ms / 1000:.3f}".rstrip("0").rstrip(".")
+        return f"{ms} ms（{seconds} 秒）"
+    return f"{ms} ms"
+
+
 def _format_kv(title: str, data: Any) -> str:
     """把结构化数据格式化为人类可读文本（等价 CLI 输出风格）。"""
 
@@ -441,5 +644,6 @@ def _format_kv(title: str, data: Any) -> str:
         return f"{title}\n{data}"
     lines: List[str] = [title]
     for key, value in data.items():
-        lines.append(f"  {key}: {value}")
+        label = _KV_LABELS.get(str(key), str(key))
+        lines.append(f"  {label}：{value}")
     return "\n".join(lines)

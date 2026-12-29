@@ -103,6 +103,7 @@ class MemoryStore:
         "compaction_logs": [],
         "evolution_logs": [],
         "session_checkpoints": [],
+        "compactor_state": {},
     }
 
     def __init__(self, mem_config: Any):
@@ -277,6 +278,17 @@ class MemoryStore:
         """添加 Session 检查点。"""
         checkpoints = self._metadata_cache.setdefault("session_checkpoints", [])
         checkpoints.append(checkpoint)
+
+    def get_compaction_digest(self) -> str:
+        """上次整理完成时 Layer 1 的内容摘要（用于跳过无变化的重复整理）。"""
+        state = self._metadata_cache.get("compactor_state", {})
+        return str(state.get("digest", "") or "")
+
+    def set_compaction_digest(self, digest: str) -> None:
+        """记录本次整理完成后的 Layer 1 内容摘要。"""
+        state = self._metadata_cache.setdefault("compactor_state", {})
+        state["digest"] = digest
+        state["updated_at"] = datetime.now().isoformat()
 
     # ===== 倒排索引 =====
 

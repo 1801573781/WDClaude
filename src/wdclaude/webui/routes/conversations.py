@@ -197,6 +197,20 @@ async def run_command(conversation_id: str, request: Request) -> Any:
     if entry is None:
         return error("NOT_FOUND", "会话不存在", status=404)
 
+    # 斜杠命令也是用户输入：先把「刚刚敲的命令」作为用户消息展示并落盘，
+    # 避免界面只弹出命令结果、看不到自己发了什么。
+    display = (command + (" " + argument.strip() if argument.strip() else "")).strip()
+    cmd_ts = _now_iso()
+    entry.event_bus.push(
+        "user_message",
+        {"content": display, "type": "command", "command": command, "ts": cmd_ts},
+    )
+    await run_sync(
+        _sessions().store.append_message,
+        conversation_id,
+        {"role": "user", "type": "command", "content": display, "command": command, "ts": cmd_ts},
+    )
+
     entry.event_bus.push("progress", {"phase": "command_start", "command": command})
     result = await run_sync(
         deps.commands.execute,
@@ -208,19 +222,26 @@ async def run_command(conversation_id: str, request: Request) -> Any:
         "progress",
         {"phase": "command_end", "command": command, "ok": bool(result.get("ok"))},
     )
-    # 把命令执行结果作为 info 事件推给前端（同时落事件日志，刷新后仍可见）
+    # 把命令执行结果作为 info 事件推给前端（同时落事件日志，刷新后仍可见）。
+    # 带上 command / command_ts：前端据此为每条命令单独建一个回合，
+    # 让结果紧跟在它自己的用户气泡后面，而不是堆到最早那次命令的位置。
     result_text = str(result.get("text") or result.get("summary") or "").strip()
     if result_text:
         entry.event_bus.push(
             "info",
-            {"text": result_text, "level": "info" if result.get("ok") else "error"},
+            {
+                "text": result_text,
+                "level": "info" if result.get("ok") else "error",
+                "command": display,
+                "command_ts": cmd_ts,
+            },
         )
     await run_sync(
         _sessions().store.append_message,
         conversation_id,
         {
             "role": "system",
-            "type": "command",
+            "type": "command_result",
             "content": result.get("text") or result.get("summary") or "",
             "command": command,
             "ts": _now_iso(),

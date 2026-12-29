@@ -2282,6 +2282,7 @@ textarea:focus {
   font-family: 'Cascadia Mono', Consolas, monospace;
 }
 
+.command-item.active,
 .command-item:hover {
   background: var(--accent-soft);
   color: var(--accent-ink);

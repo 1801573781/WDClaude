@@ -49,6 +49,50 @@ function storeNumber(key: string, value: number): void {
   }
 }
 
+const PATH_TOKEN_RE = /^(?:[A-Za-z]:[\\/]|\/|~[\\/])\S*$/
+
+function collapseSpaces(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * 从当前会话的消息列表实时推导顶栏标题（与后端 derive_title 口径一致）。
+ *
+ * 规则（按最新用户消息倒序匹配，命中即返回）：
+ * - 斜杠命令（如 /mem show）：原样显示，不能把 "/mem" 当绝对路径 token 剔除只剩 "show"；
+ * - 普通输入（含附件路径）：剔除附件绝对路径 token，只保留文字部分；
+ * - 纯附件路径输入（只上传了视频/图片，没有文字）：直接显示路径本身，
+ *   绝不能跳过它去取更早的消息，否则标题会长期停留在上一条命令/对话上。
+ */
+function deriveHeaderTitle(
+  messages: ChatMessage[],
+  conv: any,
+  busyCommand?: string | null,
+): { currentTitle: string; currentTitleFull: string } {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message.role !== 'user') continue
+    if ((message as any).type === 'answer') continue
+    const raw = String(message.content ?? '').trim()
+    if (!raw) continue
+    if (raw.startsWith('/')) {
+      const full = collapseSpaces(raw)
+      return { currentTitle: full.slice(0, 30), currentTitleFull: full }
+    }
+    const tokens = raw.split(/\s+/).filter(Boolean)
+    const textTokens = tokens.filter((tok) => !PATH_TOKEN_RE.test(tok))
+    if (textTokens.length > 0) {
+      const full = collapseSpaces(textTokens.join(' '))
+      return { currentTitle: full.slice(0, 30), currentTitleFull: full }
+    }
+    // 纯附件路径输入：完整路径就是这条用户输入（不截断，由 CSS 省略显示）
+    const fullPath = collapseSpaces(raw)
+    return { currentTitle: fullPath, currentTitleFull: fullPath }
+  }
+  const fallback = busyCommand || conv?.title || '新会话'
+  return { currentTitle: fallback, currentTitleFull: String(conv?.full_title || fallback) }
+}
+
 export default function App() {
   const [ready, setReady] = useState(false)
   const [authed, setAuthed] = useState(true)
@@ -233,6 +277,7 @@ export default function App() {
     connection,
     authExpired,
     progress,
+    commandBusy,
     refreshConversations,
     selectConversation,
     createConversation,
@@ -312,7 +357,7 @@ export default function App() {
     const el = streamRef.current
     if (!el) return
     el.scrollTop = el.scrollHeight
-  }, [messages, turns])
+  }, [messages, turns, commandBusy])
 
   // 右侧问题锚点：随滚动高亮当前阅读到的那一个问题
   useEffect(() => {
@@ -373,6 +418,20 @@ export default function App() {
     return undefined
   }, [isThinkingNow])
 
+  // 斜杠命令执行耗时：命令执行期间每秒刷新（整理记忆可能耗时 20 秒以上）
+  const [cmdSeconds, setCmdSeconds] = useState(0)
+  useEffect(() => {
+    if (!commandBusy) {
+      setCmdSeconds(0)
+      return undefined
+    }
+    const started = commandBusy.startedAt
+    const tick = () => setCmdSeconds(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [commandBusy?.startedAt])
+
   if (!ready) {
     return <div className="login-wrap">正在加载...</div>
   }
@@ -389,9 +448,14 @@ export default function App() {
   }
 
   const currentConv = conversations.find((item) => item.id === currentId)
-  const currentTitle = currentConv?.title || '新会话'
-  // 悬停标题显示完整文本（标题本身会按长度截断，完整信息在 full_title 里）
-  const currentTitleFull = String(currentConv?.full_title || currentTitle)
+  // 标题实时取「当前会话最新一条用户输入」而非会话列表里的旧 meta：
+  // 列表刷新存在延迟，会导致标题停留在上一条用户对话上。
+  // 斜杠命令与纯附件路径输入同样计入最新输入，发送/执行时标题立即刷新。
+  const { currentTitle, currentTitleFull } = deriveHeaderTitle(
+    messages,
+    currentConv,
+    commandBusy?.command,
+  )
 
   const isEmpty = messages.length === 0 && turns.length === 0
 
@@ -405,11 +469,15 @@ export default function App() {
   // 正在思考：后端在跑且不是等待用户回答
   const thinking = running && status !== 'waiting_user'
 
+  // 斜杠命令执行中（如 /mem compaction 需要几十秒）：独立的进行中状态与耗时秒数
+  const commandRunning = Boolean(commandBusy)
+
   // 场景胶囊只用于切换输入框占位提示，不再把场景名拼到用户消息前
   // （避免污染用户的原始输入与会话标题）；Skill 由系统提示词按描述自动匹配。
   const submitText = async (text: string) => {
     const value = text.trim()
     if (!value) return
+    if (commandRunning) return
     // 斜杠命令：命中已注册/内置命令时走命令通道（/new session、/mem 等），不发给 LLM
     if (value.startsWith('/') && !running) {
       const handled = await runSlashCommand(value)
@@ -506,6 +574,22 @@ export default function App() {
     )
   }
 
+  if (commandBusy) {
+    rows.push(
+      <div className="turn-card" key="__command_pending">
+        <img className="turn-avatar" src="/logo.png" alt="WDClaude" />
+        <div className="turn-body">
+          <div className="thinking-line">
+            <span className="dot-anim" />
+            <span className="dot-anim" />
+            <span className="dot-anim" />
+            <span>正在执行命令 {commandBusy.command}… 请稍候</span>
+          </div>
+        </div>
+      </div>,
+    )
+  }
+
   // 每个用户提问对应右侧锚点轨道上的一条横线
   const userAnchors = messages.filter((message) => message.role === 'user')
   const railAnchors = userAnchors.map((message) => ({
@@ -571,21 +655,28 @@ export default function App() {
             <span className="chat-title" title={currentTitleFull}>
               {currentTitle}
             </span>
-            <span className={`status-pill ${running ? 'running' : ''}${thinking ? ' thinking' : ''}`}>
-              {thinking ? (
+            <span
+              className={`status-pill ${running || commandRunning ? 'running' : ''}${
+                thinking || commandRunning ? ' thinking' : ''
+              }`}
+              title={commandRunning ? `正在执行命令 ${commandBusy!.command}` : undefined}
+            >
+              {thinking || commandRunning ? (
                 <Loader2 size={12} className="spin" />
               ) : (
                 <span className={`dot ${running ? 'warn' : 'ok'}`} />
               )}
-              {thinking
-                ? `正在思考… ${thinkSeconds}秒${progress?.stage ? ` · ${progress.stage} ${Math.round(progress.pct * 100)}%` : ''}`
-                : statusLabel}
+              {commandRunning
+                ? `正在执行命令 ${commandBusy!.command}… ${cmdSeconds}秒`
+                : thinking
+                  ? `正在思考… ${thinkSeconds}秒${progress?.stage ? ` · ${progress.stage} ${Math.round(progress.pct * 100)}%` : ''}`
+                  : statusLabel}
             </span>
             <span className="spacer" />
             <button
               className="new-session-btn"
               title="开启新 Session：清空模型上下文（界面历史、记忆与日志文件保留）"
-              disabled={!currentId || running}
+              disabled={!currentId || running || commandRunning}
               onClick={() => void runCommand('/new', 'session')}
             >
               <Plus size={14} />
@@ -628,6 +719,7 @@ export default function App() {
                   value={draft}
                   onChange={setDraft}
                   running={running}
+                  busy={commandRunning}
                   commands={commands}
                   placeholder={activeCategory.placeholder}
                   onSend={submitText}
@@ -653,6 +745,7 @@ export default function App() {
               value={draft}
               onChange={setDraft}
               running={running}
+              busy={commandRunning}
               commands={commands}
               onSend={submitText}
               onInterrupt={interrupt}

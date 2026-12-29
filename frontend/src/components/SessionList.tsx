@@ -56,9 +56,7 @@ export default function SessionList({
     <aside className="sidebar" style={{ width }} data-pane="sidebar">
       <div className="sidebar-brand">
         <img className="brand-dot" src="/logo.png" alt="WDClaude" />
-        <span className="brand-title">
-          WDClaude <span className="brand-sub">Web</span>
-        </span>
+        <span className="brand-title">WDClaude</span>
         <button className="ghost sidebar-toggle" title="收起侧边栏" onClick={onCollapse}>
           <PanelLeftClose size={15} />
         </button>

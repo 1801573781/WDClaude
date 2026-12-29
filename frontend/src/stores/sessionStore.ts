@@ -18,6 +18,7 @@ interface SessionState {
   artifacts: any[]
   progress: { stage: string; pct: number } | null
   running: boolean
+  commandBusy: { command: string; startedAt: number } | null
   socket: ConversationSocket | null
 
   refreshConversations: () => Promise<void>
@@ -85,6 +86,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   artifacts: [],
   progress: null,
   running: false,
+  commandBusy: null,
   socket: null,
 
   refreshConversations: async () => {
@@ -109,6 +111,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       progress: null,
       status: 'idle',
       running: false,
+      commandBusy: null,
     })
 
     // 先拉事件日志重建历史（含助手回答/工具调用/思考），再从 last_seq 建立连接，
@@ -190,6 +193,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       }
       if (event.type === 'turn_start') {
         set({ running: true, status: 'running' })
+      }
+      if (event.type === 'user_message') {
+        const content = String(event.payload?.content ?? '')
+        if (content) {
+          set({
+            messages: [
+              ...state.messages,
+              { id: uid('msg'), role: 'user', content, ts: event.ts },
+            ],
+          })
+        }
       }
       if (event.type === 'turn_end' || event.type === 'done' || event.type === 'error') {
         set({ running: false, status: 'idle', progress: null })
@@ -343,6 +357,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   runCommand: async (command: string, argument = '') => {
     const id = get().currentId
     if (!id) return null
+    const display = (command + (argument.trim() ? ` ${argument.trim()}` : '')).trim()
+    // 有些命令（如 /mem compaction）后端要跑几十秒才返回，期间必须有可见的“在干活”提示
+    set({ commandBusy: { command: display, startedAt: Date.now() } })
     try {
       const result = await Rest.runCommand(id, command, argument)
       get().socket?.refresh()
@@ -355,6 +372,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }),
       })
       return null
+    } finally {
+      set({ commandBusy: null })
     }
   },
 

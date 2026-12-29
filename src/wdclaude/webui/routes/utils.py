@@ -60,8 +60,15 @@ async def list_commands() -> Any:
             "/init", "/computer", "/test", "/proj_root", "/t", "/ss",
             "/save", "/h2m", "/cls", "/opsx", "/quit", "/exit",
         ]
+    extras: List[str] = []
+    try:
+        from ...command.builtin import subcommand_names
+
+        extras = list(subcommand_names())
+    except Exception:  # noqa: BLE001
+        extras = []
     merged: List[str] = []
-    for name in list(BUILTIN_COMMAND_NAMES) + list(names):
+    for name in list(BUILTIN_COMMAND_NAMES) + list(names) + extras:
         if name and name not in merged:
             merged.append(name)
     return ok({"commands": merged, "registered": names, "total": len(merged)})

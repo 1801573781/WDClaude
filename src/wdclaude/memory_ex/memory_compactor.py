@@ -7,6 +7,7 @@
 规则化优先，LLM 辅助。原子写入。可追溯日志。
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -151,6 +152,28 @@ class MemoryCompactor:
         layer1_content = self._store.read_layer1()
         layer1_before_entries = len(self._parse_layer1_entries(layer1_content)) if layer1_content else 0
 
+        # 幂等保护：内容自上次整理完成后没有任何变化（没有新提取/编辑），
+        # 直接跳过，不再重复调用 LLM 空等几十秒，也不把刚整理完的条目再合并一遍
+        digest_before = self._content_digest(layer1_content)
+        last_digest = self._store.get_compaction_digest()
+        if layer1_before_entries >= 2 and last_digest and digest_before == last_digest:
+            duration_ms = int((datetime.now() - start_time).total_seconds() * 1000)
+            return {
+                "compaction_id": compaction_id,
+                "trigger": "manual" if mode == "full" else "auto_light",
+                "mode": mode,
+                "layer1_before": layer1_before_entries,
+                "layer1_after": layer1_before_entries,
+                "merged": 0,
+                "merged_groups": 0,
+                "evicted": 0,
+                "merge_details": [],
+                "duration_ms": duration_ms,
+                "total_processed": 0,
+                "skipped": True,
+                "reason": "unchanged_since_last_compaction",
+            }
+
         # Step 1: Merge（仅对 Layer 1 已有内容合并）
         merged_count, layer1_content, merge_details = self._step_merge(layer1_content)
 
@@ -167,7 +190,10 @@ class MemoryCompactor:
         if mode == "light":
             # 轻量整理仅执行 Merge
             self._store.write_layer1(layer1_content)
+            self._store.set_compaction_digest(self._content_digest(layer1_content))
             stats["layer1_after"] = len(self._parse_layer1_entries(layer1_content)) if layer1_content else 0
+            stats["merged_groups"] = len(merge_details)
+            stats["reduction"] = layer1_before_entries - stats["layer1_after"]
             stats["duration_ms"] = int((datetime.now() - start_time).total_seconds() * 1000)
             stats["total_processed"] = merged_count
             self._store.add_compaction_log(stats)
@@ -180,8 +206,11 @@ class MemoryCompactor:
 
         # 写入 Layer 1
         self._store.write_layer1(layer1_content)
+        self._store.set_compaction_digest(self._content_digest(layer1_content))
 
         stats["layer1_after"] = len(self._parse_layer1_entries(layer1_content)) if layer1_content else 0
+        stats["merged_groups"] = len(merge_details)
+        stats["reduction"] = layer1_before_entries - stats["layer1_after"]
         stats["duration_ms"] = int((datetime.now() - start_time).total_seconds() * 1000)
 
         # 记录日志
@@ -625,6 +654,11 @@ class MemoryCompactor:
         if entry.get("session_id"):
             line += f" (session={entry['session_id']})"
         return line
+
+    @staticmethod
+    def _content_digest(content: str) -> str:
+        """Layer 1 内容摘要（用于跳过无变化的重复整理）。"""
+        return hashlib.sha1((content or "").strip().encode("utf-8")).hexdigest()
 
     def _same_tags(self, tags_a: List[str], tags_b: List[str]) -> bool:
         """判断两组标签是否相似（Jaccard 相似度 ≥ 0.5）。"""

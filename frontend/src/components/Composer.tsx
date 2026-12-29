@@ -6,6 +6,7 @@ interface Props {
   value: string
   onChange: (value: string) => void
   running: boolean
+  busy?: boolean
   onSend: (text: string) => void
   onInterrupt: () => void
   commands: string[]
@@ -51,6 +52,7 @@ export default function Composer({
   value,
   onChange,
   running,
+  busy = false,
   onSend,
   onInterrupt,
   commands,
@@ -64,6 +66,10 @@ export default function Composer({
   const dragDepth = useRef(0)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [preview, setPreview] = useState<Attachment | null>(null)
+  // 命令补全弹层：当前高亮项（默认第一项）、Esc 关闭标记
+  const [hintIndex, setHintIndex] = useState(0)
+  const [hintDismissed, setHintDismissed] = useState(false)
+  const hintPopRef = useRef<HTMLDivElement>(null)
   // 录屏状态（getDisplayMedia + MediaRecorder；支持录屏任何 Windows 窗口/整屏）
   const [recording, setRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
@@ -85,10 +91,14 @@ export default function Composer({
         window.alert('当前浏览器不支持屏幕录制（getDisplayMedia 不可用）。请使用 http://127.0.0.1 或 localhost 访问，并使用 Chrome/Edge。')
         return
       }
+      // systemAudio: 'include' 确保 Chrome 在选择器里提供「带系统音频分享」选项
+      // （Chrome 默认值目前已是 include，显式声明避免将来默认值变化导致选项消失）。
+      // 注意：该复选框是否默认勾选由 Chrome 原生选择器决定，网页无权控制。
       const display: MediaStream = await md.getDisplayMedia({
         video: { cursor: 'always' },
         audio: true,
-      })
+        systemAudio: 'include',
+      } as any)
       let stream: MediaStream = display
       // 人声优先走麦克风（系统音频支持因浏览器而异），合并到同一录制流
       try {
@@ -217,17 +227,34 @@ export default function Composer({
     return `${size} B`
   }
 
-  // 斜杠命令补全：输入以 / 开头且尚未输入参数时，列出所有前缀匹配的命令
-  // （包含 "/new session"、"/mem show" 这类含空格的命令）
+  // 斜杠命令补全：输入以 / 开头时，列出所有前缀匹配的命令
+  // （包含 "/new session"、"/mem show" 这类含空格的命令与子命令）
   const hint = useMemo(() => {
+    if (hintDismissed) return []
     const trimmed = value.trimStart()
     if (!trimmed.startsWith('/')) return []
     const query = trimmed.toLowerCase()
     const matched = commands.filter((c) => c.toLowerCase().startsWith(query))
-    // 精确命中某条命令且后面已经跟了空格时不再弹出（用户已在输入参数）
+    // 精确命中某条命令时不再弹出（用户已选定，正在输入参数或准备回车执行）
     if (matched.length === 1 && matched[0].toLowerCase() === query) return []
     return matched.slice(0, 12)
-  }, [value, commands])
+  }, [value, commands, hintDismissed])
+
+  // 输入变化时高亮回到第一项（顶部命令默认选中），并恢复被 Esc 关闭的弹层
+  useEffect(() => {
+    setHintIndex(0)
+    setHintDismissed(false)
+  }, [value])
+
+  const activeHintIndex = hint.length > 0 ? Math.min(hintIndex, hint.length - 1) : 0
+
+  // 高亮项滚动到可见区域（列表高度超出弹层时）
+  useEffect(() => {
+    const pop = hintPopRef.current
+    if (!pop) return
+    const active = pop.querySelector<HTMLElement>('.command-item.active')
+    active?.scrollIntoView({ block: 'nearest' })
+  }, [hint, activeHintIndex])
 
   useEffect(() => {
     const el = ref.current
@@ -255,14 +282,43 @@ export default function Composer({
 
   const submit = () => {
     const text = composeOutgoing(value)
-    if (!text || running) return
+    if (!text || running || busy) return
     onSend(text)
     onChange('')
     setAttachments([])
     setPreview(null)
   }
 
+  const applyHint = (item: string) => {
+    onChange(`${item} `)
+    setHintIndex(0)
+    window.setTimeout(() => ref.current?.focus(), 0)
+  }
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // 补全弹层打开时：上下键移动高亮，Enter/Tab 采用当前高亮项，Esc 关闭
+    if (hint.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setHintIndex((i) => (i + 1) % hint.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setHintIndex((i) => (i - 1 + hint.length) % hint.length)
+        return
+      }
+      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+        event.preventDefault()
+        applyHint(hint[activeHintIndex] || hint[0])
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setHintDismissed(true)
+        return
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       submit()
@@ -314,15 +370,13 @@ export default function Composer({
     >
       <div className="composer-inner">
         {hint.length > 0 && (
-          <div className="command-pop">
-            {hint.map((item) => (
+          <div className="command-pop" ref={hintPopRef}>
+            {hint.map((item, index) => (
               <div
                 key={item}
-                className="command-item"
-                onClick={() => {
-                  onChange(`${item} `)
-                  ref.current?.focus()
-                }}
+                className={`command-item${index === activeHintIndex ? ' active' : ''}`}
+                onMouseEnter={() => setHintIndex(index)}
+                onClick={() => applyHint(item)}
               >
                 {item}
               </div>
@@ -408,7 +462,7 @@ export default function Composer({
             {recording ? (
               <button
                 className="icon-btn rec-stop-btn"
-                title="停止录屏并上传（不影响正在进行的回答）"
+                title="停止录屏"
                 onClick={stopRecording}
               >
                 <Square size={12} fill="currentColor" />
@@ -417,7 +471,7 @@ export default function Composer({
             ) : (
               <button
                 className="icon-btn attach-btn"
-                title="录制屏幕（可选整个屏幕/窗口，含人声；录完自动上传并交给视频管线）"
+                title="录制屏幕（可选整个屏幕/窗口，可带人声）"
                 onClick={() => void startRecording()}
               >
                 <Video size={16} />
@@ -434,7 +488,7 @@ export default function Composer({
               <button
                 className="icon-btn send-btn"
                 title="发送"
-                disabled={(!value.trim() && attachments.length === 0) || recording}
+                disabled={(!value.trim() && attachments.length === 0) || recording || busy}
                 onClick={submit}
               >
                 <ArrowUp size={17} />

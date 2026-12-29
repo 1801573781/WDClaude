@@ -65,7 +65,8 @@ def derive_full_title(messages: Optional[List[Dict[str, Any]]]) -> str:
     for message in reversed(messages or []):
         if not isinstance(message, dict):
             continue
-        if message.get("role") != "user" or message.get("type") == "answer":
+        # 跳过提问选项回复与斜杠命令记录（命令不是会话主题，不参与标题推导）
+        if message.get("role") != "user" or message.get("type") in ("answer", "command"):
             continue
         raw = str(message.get("content") or "").strip()
         if not raw:
@@ -278,7 +279,11 @@ class ConversationStore:
             data["message_count"] = len(messages)
             data["updated_at"] = _now_iso()
             # 标题始终跟随最新一条用户输入（不依赖前端额外调用改名接口）
-            if isinstance(message, dict) and message.get("role") == "user" and message.get("type") != "answer":
+            if (
+                isinstance(message, dict)
+                and message.get("role") == "user"
+                and message.get("type") not in ("answer", "command")
+            ):
                 derived = derive_title(messages)
                 if derived:
                     data["title"] = derived

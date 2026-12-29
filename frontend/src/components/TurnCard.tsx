@@ -218,7 +218,13 @@ export default function TurnCard({
 
   // 关键结果（工具输出的成功信息）提到正文区直接展示，其余放进可折叠的「系统提示」
   const keyInfos = allInfos.filter((item) => item.level !== 'error' && KEY_INFO_RE.test(item.text))
-  const infos = allInfos.filter((item) => !keyInfos.includes(item))
+  // 纯系统提示组（如命令结果回合）已在上方 step-body 平铺渲染，底部折叠区不再重复一遍
+  const flatInfoItems = new Set<TurnItem>(
+    groups
+      .filter((group) => group.step === undefined && group.items.length > 0 && group.items.every(isInfo))
+      .flatMap((group) => group.items),
+  )
+  const infos = allInfos.filter((item) => !keyInfos.includes(item) && !flatInfoItems.has(item))
 
   const finished = Boolean(turn.endedAt)
   const seconds = turn.durationMs ? (turn.durationMs / 1000).toFixed(1) : ''

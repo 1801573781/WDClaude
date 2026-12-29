@@ -32,7 +32,7 @@ memory_ex:
   compactor:
     model: "default"
     temperature: 0.3
-    max_tokens: 2048
+    max_tokens: 4096
 
   evolver:
     model: "default"

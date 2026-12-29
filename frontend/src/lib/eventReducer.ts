@@ -142,7 +142,18 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
     }
 
     case 'info': {
-      const turn = ensureTurn(turns, event.ts)
+      // 斜杠命令的结果：后端在 info 的 payload 里带 command / command_ts。
+      // 每条命令单独成一个回合，结果紧跟在它自己的用户气泡后面；
+      // 否则所有命令的 info 都会被兜底回合吞进去、堆到最早那次命令的位置，
+      // 新敲的命令看起来就像「没有反应」。
+      let turn: Turn
+      if (payload.command_ts) {
+        turn = emptyTurn(turns.length + 1)
+        turn.startedAt = event.ts || String(payload.command_ts)
+        turns.push(turn)
+      } else {
+        turn = ensureTurn(turns, event.ts)
+      }
       turn.items.push({
         kind: 'info',
         text: String(payload.text ?? ''),
@@ -258,12 +269,32 @@ export function applyEvent(turns: Turn[], event: { type: string; ts?: string; pa
 export function rebuildTranscript(events: any[]): { messages: ChatMessage[]; turns: Turn[] } {
   const messages: ChatMessage[] = []
   const turns: Turn[] = []
-  for (const event of events) {
+  // 兼容旧日志：命令结果 info 以前不带 command_ts，
+  // 这里把紧跟在命令 user_message 之后的第一条 info 认作它的结果补上时间戳
+  let pendingCommandTs = ''
+  for (const raw of events) {
+    let event = raw
+    if (event.type === 'turn_start' || event.type === 'turn_end') {
+      pendingCommandTs = ''
+    }
+    if (event.type === 'user_message' && event.payload?.type === 'command') {
+      pendingCommandTs = event.ts || ''
+    } else if (event.type === 'info' && !event.payload?.command_ts && pendingCommandTs) {
+      event = { ...event, payload: { ...(event.payload || {}), command_ts: pendingCommandTs } }
+      pendingCommandTs = ''
+    }
     if (event.type === 'turn_start' && event.payload?.user_message) {
       messages.push({
         id: nextId('msg'),
         role: 'user',
         content: String(event.payload.user_message),
+        ts: event.ts,
+      })
+    } else if (event.type === 'user_message' && event.payload?.content) {
+      messages.push({
+        id: nextId('msg'),
+        role: 'user',
+        content: String(event.payload.content),
         ts: event.ts,
       })
     }
