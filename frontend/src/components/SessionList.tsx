@@ -85,7 +85,7 @@ export default function SessionList({
               key={item.id}
               className={`conv-item ${item.id === currentId ? 'active' : ''}`}
               onClick={() => onSelect(item.id)}
-              title={item.title || '新会话'}
+              title={item.full_title || item.title || '新会话'}
             >
               <span className="conv-icon">
                 <MessageSquare size={14} />

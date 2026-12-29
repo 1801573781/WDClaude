@@ -407,11 +407,12 @@ export default function Composer({
             </button>
             {recording ? (
               <button
-                className="icon-btn stop-btn"
-                title="停止录屏并上传"
+                className="icon-btn rec-stop-btn"
+                title="停止录屏并上传（不影响正在进行的回答）"
                 onClick={stopRecording}
               >
-                <Square size={14} fill="currentColor" />
+                <Square size={12} fill="currentColor" />
+                <span className="rec-stop-text">停止录屏</span>
               </button>
             ) : (
               <button

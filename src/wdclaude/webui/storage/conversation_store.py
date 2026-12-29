@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -21,9 +22,65 @@ __all__ = ["ConversationStore", "ConversationMeta"]
 
 _LOCK = threading.RLock()
 
+# 绝对路径（Windows 盘符 / 类 Unix）的单个 token，用于从标题里剔除附件路径
+_PATH_TOKEN_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|/|~[\\/])\S*$")
+
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _strip_path_tokens(text: str) -> str:
+    """去掉输入里的纯路径 token（上传附件的绝对路径），只留真正的文字。"""
+
+    kept_lines: List[str] = []
+    for line in str(text or "").splitlines():
+        tokens = [tok for tok in line.split() if not _PATH_TOKEN_RE.match(tok)]
+        if tokens:
+            kept_lines.append(" ".join(tokens))
+    return " ".join(kept_lines).strip()
+
+
+def derive_title(messages: Optional[List[Dict[str, Any]]], limit: int = 30) -> str:
+    """从消息列表推导会话标题：取最新一条用户输入（空白折叠后截断）。
+
+    跳过 AskUserQuestion 的 answer 消息（type=answer），它只是选项回复，不代表新提问；
+    也跳过「只有附件路径、没有文字」的输入（上传视频/图片时前端会拼上文件路径），
+    这类消息向前找上一条真正带文字的输入。
+    """
+
+    full = derive_full_title(messages)
+    if not full:
+        return ""
+    tokens = [tok for tok in full.split() if tok]
+    if tokens and all(_PATH_TOKEN_RE.match(tok) for tok in tokens):
+        # 纯附件路径输入：不截断，否则会停在中间目录、丢掉文件名
+        return full
+    return full[:limit]
+
+
+def derive_full_title(messages: Optional[List[Dict[str, Any]]]) -> str:
+    """最新一条用户输入的完整信息（不截断，供悬停 tooltip 显示）。"""
+
+    for message in reversed(messages or []):
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") != "user" or message.get("type") == "answer":
+            continue
+        raw = str(message.get("content") or "").strip()
+        if not raw:
+            continue
+        stripped = _strip_path_tokens(raw)
+        if stripped:
+            collapsed = " ".join(stripped.split())
+            if collapsed:
+                return collapsed
+        else:
+            # 纯附件路径输入：完整路径本身就是这条用户输入的信息
+            collapsed = " ".join(raw.split())
+            if collapsed:
+                return collapsed
+    return ""
 
 
 def _new_id() -> str:
@@ -69,11 +126,13 @@ class ConversationMeta:
     message_count: int = 0
     project_root: str = ""
     engine_sessions: List[str] = field(default_factory=list)
+    full_title: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
             "title": self.title,
+            "full_title": self.full_title or self.title,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "message_count": self.message_count,
@@ -151,6 +210,12 @@ class ConversationStore:
             cleaned = clean_artifacts(data.get("artifacts"))
             if cleaned is not None:
                 data["artifacts"] = cleaned
+            # 标题统一按「最新一条用户输入」推导，历史会话刷新后也能看到新标题
+            derived = derive_title(data.get("messages"))
+            if derived:
+                data["title"] = derived
+                full = derive_full_title(data.get("messages"))
+                data["full_title"] = full or derived
             return data
 
     def list(self) -> List[Dict[str, Any]]:
@@ -169,6 +234,11 @@ class ConversationStore:
                 meta = ConversationMeta.from_dict(data)
                 if not meta.id:
                     continue
+                # 标题统一按「最新一条用户输入」推导（与 get() 一致，刷新后旧会话也能更新）
+                derived = derive_title(data.get("messages"))
+                if derived:
+                    meta.title = derived
+                    meta.full_title = derive_full_title(data.get("messages")) or derived
                 # 过滤未产生任何消息的默认空会话（历史遗留 / 误触“新建对话”堆积）
                 if meta.message_count <= 0 and meta.title in ("", "新会话"):
                     continue
@@ -207,6 +277,12 @@ class ConversationStore:
             messages.append(message)
             data["message_count"] = len(messages)
             data["updated_at"] = _now_iso()
+            # 标题始终跟随最新一条用户输入（不依赖前端额外调用改名接口）
+            if isinstance(message, dict) and message.get("role") == "user" and message.get("type") != "answer":
+                derived = derive_title(messages)
+                if derived:
+                    data["title"] = derived
+                    data["full_title"] = derive_full_title(messages) or derived
             self._write(data)
             return data
 

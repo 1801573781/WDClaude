@@ -261,8 +261,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!value) return
 
     let id = get().currentId
-    const isFirst = get().messages.length === 0 && get().turns.length === 0
-    const title = value.replace(/\s+/g, ' ').trim().slice(0, 30)
+    // 标题取「最新一次用户输入的文字部分」：剔除附件绝对路径（上传时前端会把它拼在末尾）
+    const textual = value
+      .split(/\r?\n/)
+      .map((line) =>
+        line
+          .split(/\s+/)
+          .filter((tok) => !/^(?:[A-Za-z]:[\\/]|\/|~[\\/])\S*$/.test(tok))
+          .join(' '),
+      )
+      .filter((line) => line.trim())
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    // 纯附件路径输入（没有文字）不截断：截断会停在中间目录、丢掉文件名
+    const title = textual
+      ? textual.slice(0, 30)
+      : value.replace(/\s+/g, ' ').trim()
     if (!id) {
       // 未选择会话时自动新建（与 DeepSeek / WorkBuddy 一致：默认可直接输入）
       id = await get().createConversation(title)
@@ -276,13 +291,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       ],
     })
 
-    if (isFirst) {
-      try {
+    // 会话标题始终跟随「最新一次用户输入」，不再固定为第一次对话
+    try {
+      const current = get().conversations.find((item) => item.id === id)
+      if (!current || String(current.title || '') !== title) {
         await Rest.renameConversation(id, title)
         await get().refreshConversations()
-      } catch {
-        /* 重命名失败不影响发送 */
       }
+    } catch {
+      /* 重命名失败不影响发送 */
     }
 
     try {

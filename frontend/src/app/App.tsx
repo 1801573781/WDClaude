@@ -388,8 +388,10 @@ export default function App() {
     )
   }
 
-  const currentTitle =
-    conversations.find((item) => item.id === currentId)?.title || '新会话'
+  const currentConv = conversations.find((item) => item.id === currentId)
+  const currentTitle = currentConv?.title || '新会话'
+  // 悬停标题显示完整文本（标题本身会按长度截断，完整信息在 full_title 里）
+  const currentTitleFull = String(currentConv?.full_title || currentTitle)
 
   const isEmpty = messages.length === 0 && turns.length === 0
 
@@ -566,7 +568,9 @@ export default function App() {
                 <PanelLeftOpen size={15} />
               </button>
             )}
-            <span className="chat-title">{currentTitle}</span>
+            <span className="chat-title" title={currentTitleFull}>
+              {currentTitle}
+            </span>
             <span className={`status-pill ${running ? 'running' : ''}${thinking ? ' thinking' : ''}`}>
               {thinking ? (
                 <Loader2 size={12} className="spin" />
