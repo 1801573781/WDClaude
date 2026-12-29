@@ -68,10 +68,27 @@ async def upload_file(request: Request, filename: str = "") -> Any:
     except OSError as exc:
         return error("WRITE_FAILED", f"保存文件失败：{exc}", status=500)
 
-    return ok(
-        {
-            "name": name,
-            "path": str(target).replace("\\", "/"),
-            "size": len(data),
-        }
-    )
+    payload = {
+        "name": name,
+        "path": str(target).replace("\\", "/"),
+        "size": len(data),
+    }
+    # 视频/音频探测（可选：PyAV 未安装时跳过，不影响上传成功）
+    media_ext = target.suffix.lower()
+    if media_ext in (".mp4", ".mkv", ".webm", ".mov", ".wav", ".mp3", ".m4a", ".flac", ".ogg"):
+        try:
+            from wdclaude.video.probe import probe
+
+            info = probe(target)
+            payload["media"] = {
+                "kind": "video",
+                "duration_ms": info.duration_ms,
+                "width": info.width,
+                "height": info.height,
+                "fps": round(info.fps, 2),
+                "has_audio": info.has_audio,
+            }
+        except Exception:  # noqa: BLE001 - 依赖缺失或格式不识别时保持静默
+            payload["media"] = {"kind": "video", "probe": "skipped"}
+
+    return ok(payload)

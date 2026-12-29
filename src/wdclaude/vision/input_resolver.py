@@ -207,7 +207,7 @@ def resolve_input(
         if any(_spans_overlap(span, u) for u in url_spans):
             continue
         url_spans.append(span)
-        _add(_strip_trailing_punct(m.group(1)), False, span[0], span[1])
+        _add(_strip_trailing_punct(m.group(0)), False, span[0], span[1])
 
     # 5) 裸绝对路径候选（A 中原样保留，不剥离；跳过 URL 内部片段）
     bare_spans: list[tuple[int, int]] = []

@@ -57,6 +57,8 @@ class QueryLoop:
         self._print_tool_result = None
         # 可选：done 消息定向回调（Web UI 用；CLI 不传，行为不变）
         self._on_done = None
+        # 可选：进度回调（视频/音频管线执行期推送 stage + pct）
+        self._on_progress = None
 
         # 精确 token 统计（从 API usage 获取，非粗略估算）
         self.prompt_cache_hit = 0    # 输入（命中缓存）
@@ -251,6 +253,7 @@ class QueryLoop:
             command_context: dict | None = None,
             on_todo_update: Callable[[dict], None] = None,
             on_done: Callable[[str], None] | None = None,
+            on_progress: Callable[[str, float], None] | None = None,
     ):
 
         # 赋值
@@ -722,7 +725,11 @@ class QueryLoop:
             pass
 
     def _register_tool_result_images(self, msg_index: int, result_msg: dict, params: dict):
-        """登记工具结果中的图像段（native 模式 view_image 特写图）。"""
+        """登记工具结果中的图像段（native 模式 view_image 特写图 / video_grab 帧图）。
+
+        video_grab 的帧图登记键是**帧资产路径**（不是视频 path）：
+        从结果文本的「帧资产: <path>」「局部特写: <path>」行按图像段顺序解析。
+        """
         if not isinstance(result_msg, dict):
             return
         content = result_msg.get("content")
@@ -736,8 +743,24 @@ class QueryLoop:
         try:
             from wdclaude.vision import get_vision_runtime
             runtime = get_vision_runtime()
-            path = str((params or {}).get("path", ""))
-            for i in parts:
+            # 帧资产路径解析（video_grab 结果文本中的帧资产行顺序与图像段顺序一致）
+            asset_paths: list = []
+            if isinstance(params, dict) and params.get("__video_frame_assets__"):
+                asset_paths = list(params.get("__video_frame_assets__") or [])
+            if not asset_paths:
+                text_blob = content_mod.text_of(content)
+                for line in str(text_blob or "").splitlines():
+                    line = line.strip()
+                    for marker in ("帧资产:", "局部特写:"):
+                        if marker in line:
+                            tail = line.split(marker, 1)[1].strip()
+                            path_candidate = tail.split("（")[0].strip()
+                            if path_candidate:
+                                asset_paths.append(path_candidate)
+                            break
+            default_path = str((params or {}).get("path", ""))
+            for order, i in enumerate(parts):
+                path = asset_paths[order] if order < len(asset_paths) and asset_paths[order] else default_path
                 try:
                     runtime.lifecycle.register_inject(path, msg_index, i, "crop", source="crop")
                 except TypeError:
@@ -828,14 +851,49 @@ class QueryLoop:
         """
         from wdclaude.vision.input_resolver import resolve_input
 
-        media_exts = self._get_media_extensions()
+        media_exts = list(self._get_media_extensions())
+        # 视频/音频扩展名并入 L0 文件名候选（不进 MediaHandler 注册表，只借 L0 识别）
+        try:
+            v_exts, a_exts = self._video_configured_exts()
+            media_exts = media_exts + list(v_exts) + list(a_exts)
+        except Exception:
+            pass
         resolved = resolve_input(query_text, media_exts)
 
         # L0 零候选：纯文字路径，零侵入（3.4）——不进 L1、不碰视觉
+        # 例外：整条输入就是视频/音频绝对路径（L0 未识别为引用）时，按扩展名兜底走视频/音频管线
         if not resolved.has_references:
+            stripped0 = str(query_text or "").strip().strip('"')
+            low0 = stripped0.lower()
+            v_exts0, a_exts0 = self._video_configured_exts()
+            if low0.endswith(tuple(v_exts0)) or low0.endswith(tuple(a_exts0)):
+                vrefs0 = [stripped0] if low0.endswith(tuple(v_exts0)) else []
+                arefs0 = [stripped0] if low0.endswith(tuple(a_exts0)) else []
+                summary0 = self._inject_video_evidence(vrefs0, arefs0)
+                parts0 = [query_text]
+                if summary0:
+                    parts0.append(f"[视频] {summary0}")
+                return "\n".join(parts0), [], None
             return query_text, [], None
 
         candidates = [ref.path for ref in resolved.references]
+
+        # ===== 早分支：视频/音频不进 L1 意图分类，也不进 MediaHandler（spec 11.1 接缝 1）=====
+        # 同轮既有视频又有图片时：视频证据包先注入，图片 B 后注入
+        # （均插在最后一条 user 之前，得到 [说明, 视频证据包, 图片 B, A] 的顺序）
+        video_exts, audio_exts = self._video_configured_exts()
+        video_refs = [c for c in candidates if str(c).lower().endswith(tuple(video_exts))]
+        audio_refs = [c for c in candidates if str(c).lower().endswith(tuple(audio_exts))]
+        video_summary = ""
+        if video_refs or audio_refs:
+            video_summary = self._inject_video_evidence(video_refs, audio_refs)
+            candidates = [c for c in candidates if c not in video_refs and c not in audio_refs]
+            if not candidates:
+                # 只有视频/音频：不进 L1、不碰图片视觉
+                parts = [query_text]
+                if video_summary:
+                    parts.append(f"[视频] {video_summary}")
+                return "\n".join(parts), [], None
 
         # vision 总开关 / L1 开关关闭 -> 回退旧行为（候选一律按需求文档延迟召回）
         if not self._vision_config("enabled", True) or not self._vision_config("intent_classify_enabled", True):
@@ -918,6 +976,8 @@ class QueryLoop:
             recall_parts.append(f"[引用] {role_list}")
         if b_summary:
             recall_parts.append(f"[视觉] {b_summary}")
+        if video_summary:
+            recall_parts.append(f"[视频] {video_summary}")
         recall_query = "\n".join(recall_parts)
         return recall_query, preread_paths, b_message
 

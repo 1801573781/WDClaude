@@ -267,6 +267,67 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
             mm[key] = bool(val)
     merged["multimodal"] = mm
 
+    # ---------- video 配置规范化（spec/video_audio_spec.md 9.2）----------
+    video_raw = merged.get("video") if isinstance(merged, dict) else None
+    video_cfg = {
+        "enabled": True,
+        "extensions": [".mp4", ".mkv", ".webm", ".mov"],
+        "audio_extensions": [".wav", ".mp3", ".m4a", ".flac", ".ogg"],
+        "keep_source": True,
+        "max_store_mb": 2048,
+        "vad_merge_gap_ms": 1200,
+        "max_segment_ms": 240000,
+        "max_scan_frames": 160,
+        "hotwords": {"enabled": True, "max_count": 128},
+        "frames": {
+            "dedup_threshold": 0.98,
+            "scene_threshold": 0.35,
+            "change_bbox_min_area": 400,
+        },
+        "evidence": {
+            "window_before_ms": 1500,
+            "window_after_ms": 1500,
+            "min_frames": 3,
+        },
+        "inject": {
+            "max_frames_per_turn": 16,
+            "frame_width": 1280,
+            "frame_height": 720,
+            "jpeg_quality": 80,
+        },
+    }
+    if isinstance(video_raw, dict):
+        for k, v in video_raw.items():
+            if k in ("hotwords", "frames", "evidence", "inject") and isinstance(v, dict):
+                nested = dict(video_cfg.get(k) or {})
+                nested.update(v)
+                video_cfg[k] = nested
+            else:
+                video_cfg[k] = v
+    # 类型收敛
+    for k in ("enabled", "keep_source"):
+        val = video_cfg.get(k)
+        if isinstance(val, str):
+            video_cfg[k] = val.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            video_cfg[k] = bool(val)
+    for k, fallback in (
+        ("max_store_mb", 2048), ("vad_merge_gap_ms", 1200), ("max_segment_ms", 240000),
+        ("max_scan_frames", 160),
+    ):
+        try:
+            video_cfg[k] = int(video_cfg.get(k))
+        except (TypeError, ValueError):
+            video_cfg[k] = fallback
+    if video_cfg["vad_merge_gap_ms"] < 100:
+        video_cfg["vad_merge_gap_ms"] = 100
+    if video_cfg["max_segment_ms"] < 1000:
+        video_cfg["max_segment_ms"] = 1000
+    for key in ("extensions", "audio_extensions"):
+        if not isinstance(video_cfg.get(key), list):
+            video_cfg[key] = [video_cfg.get(key)] if video_cfg.get(key) else []
+    merged["video"] = video_cfg
+
     # ---------- Computer Use 配置规范化（spec/computer_use_design.md 第七章第 7 节）----------
     # 键必须存在且类型合法：enabled 默认 False（关闭即与现有功能完全等价），
     # 其余字段在缺省时补默认值，避免 provider 层出现 AttributeError。

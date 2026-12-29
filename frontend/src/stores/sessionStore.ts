@@ -16,6 +16,7 @@ interface SessionState {
   connection: ConnectionState
   todos: any[]
   artifacts: any[]
+  progress: { stage: string; pct: number } | null
   running: boolean
   socket: ConversationSocket | null
 
@@ -82,6 +83,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   connection: 'closed',
   todos: [],
   artifacts: [],
+  progress: null,
   running: false,
   socket: null,
 
@@ -104,6 +106,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       turns: [],
       todos: [],
       artifacts: [],
+      progress: null,
       status: 'idle',
       running: false,
     })
@@ -189,7 +192,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         set({ running: true, status: 'running' })
       }
       if (event.type === 'turn_end' || event.type === 'done' || event.type === 'error') {
-        set({ running: false, status: 'idle' })
+        set({ running: false, status: 'idle', progress: null })
+      }
+      if (event.type === 'progress') {
+        set({
+          progress: {
+            stage: String(event.payload?.stage ?? ''),
+            pct: Number(event.payload?.pct ?? 0) || 0,
+          },
+        })
       }
       if (event.type === 'todo_update') {
         set({ todos: event.payload?.items || [] })

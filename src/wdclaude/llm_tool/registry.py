@@ -21,7 +21,7 @@ BUILTIN_TOOL_NAMES = frozenset({
     "create", "str_replace", "bash", "done", "todowrite", "file_view",
     "excel_view", "use_skill", "old", "new", "AskUserQuestion",
     "get_file_context", "web_search", "web_fetch", "view_image",
-    "image_generate", "video_generate",
+    "image_generate", "video_generate", "video_info", "video_grab",
 })
 
 

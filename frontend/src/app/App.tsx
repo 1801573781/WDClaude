@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, PanelLeftOpen, PanelRight, Plus } from 'lucide-react'
+import { Check, Copy, Loader2, PanelLeftOpen, PanelRight, Plus } from 'lucide-react'
 import { Rest } from '../api/client'
 import Composer from '../components/Composer'
+import QuestionRail from '../components/QuestionRail'
 import SessionList from '../components/SessionList'
 import SettingsModal, { type DirSettings } from '../components/SettingsModal'
 import TurnCard from '../components/TurnCard'
@@ -217,6 +218,8 @@ export default function App() {
   }
 
   const streamRef = useRef<HTMLDivElement>(null)
+  // 右侧问题导航：当前高亮
+  const [activeAnchor, setActiveAnchor] = useState('')
 
   const {
     conversations,
@@ -229,6 +232,7 @@ export default function App() {
     status,
     connection,
     authExpired,
+    progress,
     refreshConversations,
     selectConversation,
     createConversation,
@@ -310,6 +314,65 @@ export default function App() {
     el.scrollTop = el.scrollHeight
   }, [messages, turns])
 
+  // 右侧问题锚点：随滚动高亮当前阅读到的那一个问题
+  useEffect(() => {
+    const stream = streamRef.current
+    if (!stream) return
+    let raf = 0
+    const compute = () => {
+      raf = 0
+      const nodes = Array.from(stream.querySelectorAll<HTMLElement>('[data-anchor]'))
+      if (nodes.length === 0) {
+        setActiveAnchor('')
+        return
+      }
+      const threshold = stream.getBoundingClientRect().top + 96
+      let active = nodes[0].dataset.anchor || ''
+      for (const node of nodes) {
+        if (node.getBoundingClientRect().top <= threshold) {
+          active = node.dataset.anchor || active
+        } else {
+          break
+        }
+      }
+      setActiveAnchor((prev) => (prev === active ? prev : active))
+    }
+    const onScroll = () => {
+      if (!raf) raf = window.requestAnimationFrame(compute)
+    }
+    compute()
+    stream.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll)
+    return () => {
+      stream.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+      if (raf) window.cancelAnimationFrame(raf)
+    }
+  }, [messages, turns])
+
+  // 正在思考耗时：从进入思考状态开始计时，每秒刷新一次；退出思考时清零
+  const [thinkSeconds, setThinkSeconds] = useState(0)
+  const thinkStartRef = useRef<number | null>(null)
+  const isThinkingNow = running && status !== 'waiting_user'
+  useEffect(() => {
+    if (isThinkingNow) {
+      if (thinkStartRef.current === null) {
+        thinkStartRef.current = Date.now()
+        setThinkSeconds(0)
+      }
+      const timer = window.setInterval(() => {
+        const start = thinkStartRef.current
+        if (start !== null) {
+          setThinkSeconds(Math.floor((Date.now() - start) / 1000))
+        }
+      }, 1000)
+      return () => window.clearInterval(timer)
+    }
+    thinkStartRef.current = null
+    setThinkSeconds(0)
+    return undefined
+  }, [isThinkingNow])
+
   if (!ready) {
     return <div className="login-wrap">正在加载...</div>
   }
@@ -337,6 +400,9 @@ export default function App() {
   const statusLabel =
     status === 'waiting_user' ? '等待你的回答' : running ? '生成中' : status === 'idle' ? '空闲' : status
 
+  // 正在思考：后端在跑且不是等待用户回答
+  const thinking = running && status !== 'waiting_user'
+
   // 场景胶囊只用于切换输入框占位提示，不再把场景名拼到用户消息前
   // （避免污染用户的原始输入与会话标题）；Skill 由系统提示词按描述自动匹配。
   const submitText = async (text: string) => {
@@ -353,6 +419,22 @@ export default function App() {
       return
     }
     void sendMessage(value)
+  }
+
+  // 点击右侧问题锚点：滚动到对应的用户提问位置
+  const jumpToAnchor = (id: string) => {
+    const stream = streamRef.current
+    if (!stream) return
+    const nodes = Array.from(stream.querySelectorAll<HTMLElement>('[data-anchor]'))
+    const target = nodes.find((node) => node.dataset.anchor === id)
+    if (!target) return
+    const top =
+      target.getBoundingClientRect().top -
+      stream.getBoundingClientRect().top +
+      stream.scrollTop -
+      12
+    stream.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+    setActiveAnchor(id)
   }
 
   // 交织渲染：用户消息与助手回合合并成一条时间线按先后顺序渲染。
@@ -384,7 +466,7 @@ export default function App() {
       if (message.role === 'user') {
         lastUserText = message.content
         rows.push(
-          <div className="user-row" key={message.id}>
+          <div className="user-row" key={message.id} data-anchor={message.id}>
             <div className="user-wrap">
               {message.ts && (
                 <span className="user-time" title={message.ts}>
@@ -421,6 +503,13 @@ export default function App() {
       />,
     )
   }
+
+  // 每个用户提问对应右侧锚点轨道上的一条横线
+  const userAnchors = messages.filter((message) => message.role === 'user')
+  const railAnchors = userAnchors.map((message) => ({
+    id: message.id,
+    text: message.content.replace(/\s+/g, ' ').trim(),
+  }))
 
   return (
     <div className={`app-shell${resizing ? ' resizing' : ''}`}>
@@ -478,9 +567,17 @@ export default function App() {
               </button>
             )}
             <span className="chat-title">{currentTitle}</span>
-            <span className={`status-pill ${running ? 'running' : ''}`}>
-              <span className={`dot ${running ? 'warn' : 'ok'}`} />
-              {statusLabel}
+            <span className={`status-pill ${running ? 'running' : ''}${thinking ? ' thinking' : ''}`}>
+              {thinking ? (
+                <Loader2 size={12} className="spin" />
+              ) : (
+                <span className={`dot ${running ? 'warn' : 'ok'}`} />
+              )}
+              {thinking
+                ? progress?.stage
+                  ? `${progress.stage}… ${Math.round(progress.pct * 100)}%`
+                  : `正在思考… ${thinkSeconds}秒`
+                : statusLabel}
             </span>
             <span className="spacer" />
             <button
@@ -502,7 +599,8 @@ export default function App() {
             </button>
           </div>
 
-          <div className="chat-stream" ref={streamRef}>
+          <div className="chat-area">
+            <div className="chat-stream" ref={streamRef}>
             {isEmpty ? (
               <div className="welcome">
                 <img className="welcome-logo" src="/logo.png" alt="WDClaude" />
@@ -536,6 +634,15 @@ export default function App() {
               </div>
             ) : (
               <div className="chat-inner">{rows}</div>
+            )}
+            </div>
+
+            {!isEmpty && userAnchors.length > 1 && (
+              <QuestionRail
+                anchors={railAnchors}
+                activeId={activeAnchor}
+                onJump={jumpToAnchor}
+              />
             )}
           </div>
 

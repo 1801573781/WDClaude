@@ -250,6 +250,14 @@ class AgentRuntime:
             {"message": str(msg or ""), "synthetic": bool(synthetic)},
         )
 
+    def _cb_on_progress(self, stage: str = "", pct: float = 0.0) -> None:
+        """视频/音频管线进度（stage + pct）。"""
+
+        self.event_bus.push(
+            "progress",
+            {"stage": str(stage or ""), "pct": round(float(pct or 0.0), 3)},
+        )
+
     # ---------- call_id 管理 ----------
 
     def _next_call_id(self, tool: str) -> str:
@@ -496,6 +504,7 @@ class AgentRuntime:
             "print_tool_result": self._cb_print_tool_result,
             "on_todo_update": self._cb_on_todo_update,
             "on_done": self._cb_on_done,
+            "on_progress": self._cb_on_progress,
         }
 
         try:

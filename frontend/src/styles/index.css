@@ -596,6 +596,15 @@ textarea:focus {
   color: var(--accent-ink);
 }
 
+.status-pill.thinking {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(77, 107, 254, 0.16);
+  font-weight: 600;
+}
+
+
+
 .chat-header .spacer {
   flex: 1;
 }
@@ -635,11 +644,260 @@ textarea:focus {
   white-space: nowrap;
 }
 
+.chat-area {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
 .chat-stream {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   min-height: 0;
   scroll-behavior: smooth;
+}
+
+/* ---------- 右侧问题导航（仿 DeepSeek：悬停展开问题列表） ---------- */
+
+.chat-rail-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  z-index: 20;
+  /* 不拦截指针：只让实际的横线/面板接收鼠标，避免遮挡聊天区右侧滚动条 */
+  pointer-events: none;
+}
+
+.chat-rail,
+.chat-rail-panel {
+  pointer-events: auto;
+}
+
+.chat-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 6px 0;
+  max-height: 70%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.chat-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-rail-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 28px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+}
+
+.chat-rail-item:hover {
+  background: transparent;
+}
+
+.chat-rail-dash {
+  display: block;
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: #c2c8d4;
+  transition: width 0.15s, background 0.15s;
+}
+
+.chat-rail-item:hover .chat-rail-dash {
+  width: 18px;
+  background: #8b94a5;
+}
+
+.chat-rail-item.active .chat-rail-dash,
+.chat-rail-item.active:hover .chat-rail-dash {
+  width: 22px;
+  background: var(--accent);
+}
+
+/* 悬停展开的问题列表面板 */
+
+.chat-rail-panel {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(320px, 78vw);
+  max-height: 76%;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #e9ecf2;
+  border-radius: 16px;
+  padding: 12px 8px 12px 18px;
+  box-shadow: 0 10px 34px rgba(16, 24, 40, 0.14);
+  overflow: hidden;
+  animation: railPanelIn 0.16s ease;
+  pointer-events: auto;
+}
+
+/* 内部滚动容器：隐藏原生滚动条，改用右侧自绘滚动条保证可点可拖 */
+.chat-rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.chat-rail-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.chat-rail-track {
+  position: absolute;
+  right: 2px;
+  top: 12px;
+  bottom: 12px;
+  width: 14px;
+  z-index: 2;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.chat-rail-track.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chat-rail-thumb {
+  position: absolute;
+  left: 4px;
+  top: 0;
+  width: 6px;
+  border-radius: 999px;
+  background: #c2cad8;
+  cursor: grab;
+  transition: background 0.15s, width 0.15s, left 0.15s;
+}
+
+.chat-rail-track:hover .chat-rail-thumb,
+.chat-rail-track.dragging .chat-rail-thumb {
+  left: 3px;
+  width: 8px;
+  background: #8b95a8;
+}
+
+.chat-rail-track.dragging {
+  cursor: grabbing;
+}
+
+.chat-rail-track.dragging .chat-rail-thumb {
+  cursor: grabbing;
+}
+
+@keyframes railPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(-50%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+}
+
+.chat-rail-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.chat-rail-row:hover {
+  background: #f4f6fa;
+}
+
+.chat-rail-row .chat-rail-dash {
+  flex-shrink: 0;
+}
+
+.chat-rail-text {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #8d96a5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-rail-row:hover .chat-rail-text {
+  color: #3a4252;
+}
+
+.chat-rail-row.active .chat-rail-text,
+.chat-rail-row.active:hover .chat-rail-text {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.chat-rail-row:hover .chat-rail-dash {
+  width: 16px;
+  background: #aab2c0;
+}
+
+.chat-rail-row.active .chat-rail-dash,
+.chat-rail-row.active:hover .chat-rail-dash {
+  width: 20px;
+  background: var(--accent);
+}
+
+/* 悬停行时在面板左侧展示的完整提问气泡 */
+
+.chat-rail-tip {
+  position: fixed;
+  transform: translate(-100%, -50%);
+  width: max-content;
+  max-width: 360px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #1c1f26;
+  color: #fff;
+  font-size: 13.5px;
+  line-height: 1.6;
+  white-space: normal;
+  word-break: break-word;
+  pointer-events: none;
+  z-index: 60;
+  box-shadow: var(--shadow-md);
 }
 
 .chat-inner {

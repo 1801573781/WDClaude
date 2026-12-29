@@ -13,14 +13,14 @@ logger = logging.getLogger(__name__)
 # ======================== XML 标签集中管理 ========================
 # 所有 XML 工具标签（用于标签泄露清理和识别）。
 # 新增工具时必须同步更新这三个常量，其他地方全部引用它们。
-_ALL_XML_TAGS = {"create", "str_replace", "bash", "done", "todowrite", "file_view", "excel_view", "use_skill", "old", "new", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image", "image_generate", "video_generate"}
+_ALL_XML_TAGS = {"create", "str_replace", "bash", "done", "todowrite", "file_view", "excel_view", "use_skill", "old", "new", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image", "image_generate", "video_generate", "video_info", "video_grab"}
 
 # 容器标签（需要闭合标签的，如 <create>...</create>）
 # 修复：todowrite 此前遗漏，导致其开标签正则虽已定义但 strict 循环永远遍历不到，标签永不解析
 _CONTAINER_TAGS = {"create", "str_replace", "bash", "done", "todowrite"}
 
 # 自闭合标签（如 <file_view path="..."/>）
-_SELF_CLOSING_TAGS = {"file_view", "excel_view", "use_skill", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image", "image_generate", "video_generate"}
+_SELF_CLOSING_TAGS = {"file_view", "excel_view", "use_skill", "AskUserQuestion", "get_file_context", "web_search", "web_fetch", "view_image", "image_generate", "video_generate", "video_info", "video_grab"}
 
 # 属性序列片段（strict，双引号值）：任意属性名 + 双引号值（值内可含 > / 等特殊字符），重复 1+ 次。
 # 用于属性顺序无关的标签匹配：LLM 交换属性顺序（如 max_results 写在 query 之前）时不再失配。
@@ -678,6 +678,21 @@ def _parse_tools_lenient(response: str):
                 if ga:
                     params["generate_audio"] = str(ga).lower() in ("true", "1", "yes")
                 tools.append({"llm_tool": "video_generate", "params": params})
+            elif tag == "video_info":
+                p = _pick("path")
+                if not p:
+                    continue
+                tools.append({"llm_tool": "video_info", "params": {"path": p}})
+            elif tag == "video_grab":
+                p = _pick("path")
+                if not p:
+                    continue
+                params = {"path": p}
+                for k in ("t", "t1", "t2", "region", "detail"):
+                    v = _pick(k)
+                    if v:
+                        params[k] = v
+                tools.append({"llm_tool": "video_grab", "params": params})
 
             consumed.append(m.span())
 
@@ -1067,6 +1082,8 @@ def _parse_tools_strict(response: str):
         "view_image": re.compile(r'<view_image\s+(' + _ATTR_SEQ + r')/?>'),
         "image_generate": re.compile(r'<image_generate\s+(' + _ATTR_SEQ + r')/?>'),
         "video_generate": re.compile(r'<video_generate\s+(' + _ATTR_SEQ + r')/?>'),
+        "video_info": re.compile(r'<video_info\s+(' + _ATTR_SEQ + r')/?>'),
+        "video_grab": re.compile(r'<video_grab\s+(' + _ATTR_SEQ + r')/?>'),
     }
     for tool_name, pattern in non_container_patterns.items():
         for m in pattern.finditer(response):
@@ -1328,6 +1345,20 @@ def _build_result(response: str, all_matches: list, _is_inside_container):
                         pass
             tools.append({"llm_tool": "video_generate", "params": params})
 
+        elif tool_name == "video_info":
+            attrs = m.group(1)
+            tools.append({"llm_tool": "video_info",
+                          "params": {"path": _extract_attr(attrs, "path") or ""}})
+
+        elif tool_name == "video_grab":
+            attrs = m.group(1)
+            params = {"path": _extract_attr(attrs, "path") or ""}
+            for k in ("t", "t1", "t2", "region", "detail"):
+                v = _extract_attr(attrs, k)
+                if v:
+                    params[k] = v
+            tools.append({"llm_tool": "video_grab", "params": params})
+
         last_end = end
 
     if last_end < len(response):
@@ -1478,6 +1509,20 @@ def _parse_tools_loose(text: str):
             params["generate_audio"] = str(ga).lower() in ("true", "1", "yes")
         tools.append({"llm_tool": "video_generate", "params": params})
 
+    # 5.10 video_info / video_grab（单/双引号，属性顺序无关）
+    for m in _iter_outside_code(r"<video_info\s+(" + _ATTR_SEQ_LOOSE + r")/?>", text):
+        attrs = m.group(1)
+        tools.append({"llm_tool": "video_info",
+                      "params": {"path": _extract_attr_loose(attrs, "path") or ""}})
+    for m in _iter_outside_code(r"<video_grab\s+(" + _ATTR_SEQ_LOOSE + r")/?>", text):
+        attrs = m.group(1)
+        params = {"path": _extract_attr_loose(attrs, "path") or ""}
+        for k in ("t", "t1", "t2", "region", "detail"):
+            v = _extract_attr_loose(attrs, k)
+            if v:
+                params[k] = v
+        tools.append({"llm_tool": "video_grab", "params": params})
+
     # 6. str_replace 容器（单/双引号，属性顺序无关）
     for m in _iter_outside_code(
         r"<str_replace\s+(" + _ATTR_SEQ_LOOSE + r")>(.*?)</str_replace>",
@@ -1523,8 +1568,20 @@ def _media_extensions() -> set:
 
     配置缺失或解析异常时回退到默认图像扩展名清单——无论视觉链路是否可用，
     file_view 都不应把二进制媒体文件当文本读进上下文。
+    视频/音频扩展名（video.extensions / video.audio_extensions）同样纳入拦截：
+    file_view 读视频/音频只会得到二进制乱码，必须走视频管线或 video_info/video_grab。
     """
     exts = set()
+    try:
+        video_cfg = getattr(global_cfg, "video", None)
+        if video_cfg is not None and bool(getattr(video_cfg, "enabled", True)):
+            for key in ("extensions", "audio_extensions"):
+                for e in getattr(video_cfg, key, None) or []:
+                    s = str(e).strip().lower()
+                    if s:
+                        exts.add(s if s.startswith(".") else "." + s)
+    except Exception as e:
+        logger.warning(f"视频/音频扩展名配置解析失败: {e}")
     try:
         media_cfg = getattr(global_cfg, "media", None)
         handlers = getattr(media_cfg, "handlers", None)
@@ -1838,11 +1895,24 @@ def execute_code_tool(tool):
         # ===== 媒体扩展名守卫（PNG 读取事故 RC4）：图片等媒体文件禁止当文本读取 =====
         _ext = Path(raw_path).suffix.lower()
         if _ext and _ext in _media_extensions():
-            result = (
-                f"[BLOCKED] {raw_path} 是媒体文件（扩展名 {_ext}），file_view 只能读取文本文件，"
-                f"直接读取只会得到二进制乱码。请改用视觉工具阅读图片内容："
-                f'<view_image path="{raw_path}"/>'
-            )
+            if _ext in (".mp4", ".mkv", ".webm", ".mov"):
+                result = (
+                    f"[BLOCKED] {raw_path} 是视频文件（扩展名 {_ext}），file_view 只能读取文本文件。"
+                    f"请直接用视频文件路径作为输入交给视频管线，或用 "
+                    f'<video_info path="{raw_path}"/> 查看证据清单、'
+                    f'<video_grab path="{raw_path}" t="12.9"/> 取指定时刻的画面帧。'
+                )
+            elif _ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg"):
+                result = (
+                    f"[BLOCKED] {raw_path} 是音频文件（扩展名 {_ext}），file_view 只能读取文本文件。"
+                    f"音频由语音识别管线处理，请直接把路径作为输入交给系统。"
+                )
+            else:
+                result = (
+                    f"[BLOCKED] {raw_path} 是媒体文件（扩展名 {_ext}），file_view 只能读取文本文件，"
+                    f"直接读取只会得到二进制乱码。请改用视觉工具阅读图片内容："
+                    f'<view_image path="{raw_path}"/>'
+                )
         else:
             result = file_view(spec_root, raw_path,
                                limit=p.get("limit"),
@@ -2023,6 +2093,14 @@ def execute_code_tool(tool):
     elif name == "video_generate":
         from wdclaude.tools import media_gen as _mg
         result = _mg.generate_video(p)
+
+    elif name == "video_info":
+        from wdclaude.tools import video_tool as _vt
+        return _vt.run_video_info(p)
+
+    elif name == "video_grab":
+        from wdclaude.tools import video_tool as _vt
+        return _vt.run_video_grab(p)
 
     elif name in ("web_search", "web_fetch"):
         # 双通道输出：llm_text 注入 LLM 上下文（走下方通用包装），

@@ -120,6 +120,34 @@ media_gen:
   video_poll_interval: 5         # 视频任务轮询间隔（秒）
   video_poll_max_attempts: 120   # 视频任务最大轮询次数（约 10 分钟）
 
+# 视频 + 语音多模态输入配置（spec/video_audio_spec.md 第 9 章）
+# ASR 的模型/密钥路由在 model_key.yaml 的 asr 段（代码不硬编码模型名）
+video:
+  enabled: true
+  extensions: [".mp4", ".mkv", ".webm", ".mov"]
+  audio_extensions: [".wav", ".mp3", ".m4a", ".flac", ".ogg"]
+  keep_source: true               # 不担心隐私：默认保留原视频与帧
+  max_store_mb: 2048              # 原视频+抽帧+WAV 落盘配额，超出按最旧清理
+  vad_merge_gap_ms: 1200          # VAD 静音切分阈值
+  max_segment_ms: 240000          # 单 ASR 分片上限（混元 5 分钟内留余量）
+  max_scan_frames: 160            # 单视频最多保留关键帧数
+  hotwords:
+    enabled: true
+    max_count: 128
+  frames:
+    dedup_threshold: 0.98         # 感知哈希相似度阈值，超过视为同帧
+    scene_threshold: 0.35         # 场景切换阈值
+    change_bbox_min_area: 400     # 变化区域最小像素面积，过滤噪点
+  evidence:
+    window_before_ms: 1500        # 句子起点前扩窗口
+    window_after_ms: 1500         # 句子终点后扩窗口
+    min_frames: 3                 # 每句最少取 3 帧
+  inject:
+    max_frames_per_turn: 16       # 每轮注入帧数上限
+    frame_width: 1280
+    frame_height: 720
+    jpeg_quality: 80
+
 # 多模态注入模式（spec/multimodal_spec.md 第 5 章）
 multimodal:
   mode: cascade                    # cascade(默认,A+B级联) | native(单一多模态,仅显式 opt-in)

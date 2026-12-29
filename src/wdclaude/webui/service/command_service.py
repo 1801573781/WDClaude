@@ -44,15 +44,19 @@ class CommandService:
         head = parts[0] if parts else ""
         sub = parts[1] if len(parts) > 1 else ""
         arg = (argument or "").strip()
+        extra = " ".join(parts[2:]).strip() if len(parts) > 2 else ""
+        if extra:
+            arg = f"{extra} {arg}".strip() if arg else extra
+        display = (cmd + (" " + (argument or "").strip() if (argument or "").strip() else "")).strip()
 
         try:
-            handler = self._dispatch(head, sub)
+            handler, arg, sub = self._dispatch(head, sub, arg)
             if handler is None:
                 result = {
                     "ok": False,
-                    "summary": f"未知命令：{cmd}",
+                    "summary": f"未知命令：{display}",
                     "data": {},
-                    "text": f"未知命令：{cmd}",
+                    "text": f"未知命令：{display}",
                     "artifacts": [],
                 }
             else:
@@ -76,7 +80,16 @@ class CommandService:
         result["duration_ms"] = int((time.time() - t0) * 1000)
         return result
 
-    def _dispatch(self, head: str, sub: str) -> Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]]:
+    def _dispatch(
+        self, head: str, sub: str, arg: str = ""
+    ) -> tuple[Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]], str, str]:
+        """解析命令与子命令，返回 (handler, 剩余参数, 命中的子命令)。
+
+        斜杠命令可能以两种形态传入：命令名含子命令（"/mem compaction"），
+        或拆成 command="/mem" + argument="compaction"（前端按最长前缀匹配
+        命令名后即采用此形态）。此处统一处理：无子命令时从参数首词识别
+        已注册的子命令；若该命令没有默认处理函数，则参数首词必须是子命令。
+        """
         table: Dict[str, Dict[str, Callable[[str, Dict[str, Any]], Dict[str, Any]]]] = {
             "/mem": {
                 "show": self._mem_show,
@@ -102,8 +115,16 @@ class CommandService:
         }
         bucket = table.get(head)
         if bucket is None:
-            return None
-        return bucket.get(sub) or bucket.get("")
+            return None, arg, sub
+        if sub:
+            return bucket.get(sub) or bucket.get(""), arg, sub
+        if arg:
+            first, _, rest = arg.partition(" ")
+            if first in bucket:
+                return bucket[first], rest.strip(), first
+            if "" in bucket:
+                return bucket[""], arg, ""
+        return bucket.get(""), arg, sub
 
     # ---------- 记忆 ----------
 
