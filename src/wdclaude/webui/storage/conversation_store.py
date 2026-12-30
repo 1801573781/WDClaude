@@ -23,7 +23,9 @@ __all__ = ["ConversationStore", "ConversationMeta"]
 _LOCK = threading.RLock()
 
 # 绝对路径（Windows 盘符 / 类 Unix）的单个 token，用于从标题里剔除附件路径
-_PATH_TOKEN_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|/|~[\\/])\S*$")
+# 注意：只把「纯 ASCII 路径」视为路径 token；像 "D:/xxx.md，生成代码" 这种
+# 中文紧跟路径的整句不是附件路径，不能被剔除，否则标题会只剩几个字。
+_PATH_TOKEN_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|/|~[\\/])[\x21-\x7e]*$")
 
 
 def _now_iso() -> str:
@@ -41,6 +43,21 @@ def _strip_path_tokens(text: str) -> str:
     return " ".join(kept_lines).strip()
 
 
+# 内嵌在文本中的绝对路径（路径本身只含 ASCII 可见字符；可紧贴中文，无空格）
+_EMBEDDED_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|(?<![\w.])/|~[\\/])[\x21-\x7e]*")
+
+
+def _shorten_paths(token: str) -> str:
+    """把 token 中内嵌的绝对路径替换为文件名（只保留可读部分）。"""
+
+    def _repl(match: "re.Match[str]") -> str:
+        raw = match.group(0)
+        base = os.path.basename(raw.replace("\\", "/").rstrip("/"))
+        return base or raw
+
+    return _EMBEDDED_PATH_RE.sub(_repl, token)
+
+
 def derive_title(messages: Optional[List[Dict[str, Any]]], limit: int = 30) -> str:
     """从消息列表推导会话标题：取最新一条用户输入（空白折叠后截断）。
 
@@ -56,7 +73,13 @@ def derive_title(messages: Optional[List[Dict[str, Any]]], limit: int = 30) -> s
     if tokens and all(_PATH_TOKEN_RE.match(tok) for tok in tokens):
         # 纯附件路径输入：不截断，否则会停在中间目录、丢掉文件名
         return full
-    return full[:limit]
+    if full.startswith("/"):
+        # 斜杠命令：原样展示，不把 "/mem" 当路径截成 "mem"
+        return full[:limit]
+    # 文字 + 路径混排（如「请按照 D:/a/b/spec.md，生成代码」）：把 token 里内嵌的
+    # 绝对路径（含与中文粘连、无空格的情形）替换成文件名，避免标题被长目录占满。
+    display = " ".join(_shorten_paths(tok) for tok in tokens).strip()
+    return (display or full)[:limit]
 
 
 def derive_full_title(messages: Optional[List[Dict[str, Any]]]) -> str:
@@ -71,6 +94,9 @@ def derive_full_title(messages: Optional[List[Dict[str, Any]]]) -> str:
         raw = str(message.get("content") or "").strip()
         if not raw:
             continue
+        if raw.startswith("/"):
+            # 斜杠命令：原样作为标题，不能把 "/mem" 当绝对路径 token 剔除只剩 "show"
+            return " ".join(raw.split())
         stripped = _strip_path_tokens(raw)
         if stripped:
             collapsed = " ".join(stripped.split())

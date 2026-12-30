@@ -135,13 +135,21 @@ class AgentRuntime:
         cls = _try_import_query_loop()
         if cls is None:
             return None
+        loop = None
         try:
-            return cls()
+            loop = cls()
         except Exception:  # noqa: BLE001
             try:
-                return cls(show_cli=False)
+                loop = cls(show_cli=False)
             except Exception:  # noqa: BLE001
-                return None
+                loop = None
+        if loop is not None:
+            try:
+                # 视频分析中间文件按会话归类（spec/video_analysis_spec.md 第 3 节）
+                loop.conversation_id = self.conversation_id
+            except Exception:  # noqa: BLE001
+                pass
+        return loop
 
     # ---------- 事件推送回调（7 个） ----------
 

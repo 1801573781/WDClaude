@@ -136,6 +136,13 @@ video:
     frame_width: 1280
     frame_height: 720
     jpeg_quality: 80
+  # 视频分析中间文件目录（spec/video_analysis_spec.md 第 7 节）
+  analysis:
+    enabled: true
+    root: ""              # 空 = <workspace>/video_analysis
+    max_store_mb: 2048    # 中间文件总配额，超出按最旧任务清理
+    max_tasks_per_session: 50   # 单会话最多保留任务数，0 = 不限
+    write_readable: true  # 是否生成 evidence.md
 
 # 多模态注入模式（spec/multimodal_spec.md 第 5 章）
 # 切换只需改 mode 一行：其余配套（detail、预处理分辨率、图像生命周期、

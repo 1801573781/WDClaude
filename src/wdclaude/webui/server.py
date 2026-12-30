@@ -33,6 +33,7 @@ from .routes import settings as settings_route
 from .routes import tests as tests_route
 from .routes import uploads as uploads_route
 from .routes import utils as utils_route
+from .routes import video_analysis as video_analysis_route
 from .service.artifact_service import ArtifactService
 from .service.command_service import CommandService
 from .service.project_service import ProjectService
@@ -173,6 +174,7 @@ def create_app(
     app.include_router(tests_route.router)
     app.include_router(uploads_route.router)
     app.include_router(utils_route.router)
+    app.include_router(video_analysis_route.router)
     app.include_router(ws_events.router)
 
     # ===== 全局异常处理 =====

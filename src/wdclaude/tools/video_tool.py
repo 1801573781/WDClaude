@@ -100,9 +100,11 @@ def _frames_around(ev: VideoEvidence, path: Path, t_ms: int, before: int = 1500,
 
 
 def _scan_frame_dir(path: Path) -> list[EvidenceFrame]:
-    """从工作目录 frames/ 扫描已落盘帧资产（文件名 f_<ms>.jpg）。"""
+    """从任务目录（或旧工作目录）frames/ 扫描已落盘帧资产（文件名 f_<ms>.jpg）。"""
     try:
-        work = work_dir_for(path)
+        from wdclaude.video.pipeline import task_dir_for_video
+
+        work = task_dir_for_video(path) or work_dir_for(path)
         frames_dir = work / "frames"
         if not frames_dir.is_dir():
             return []

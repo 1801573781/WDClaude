@@ -135,6 +135,16 @@ export const Rest = {
     apiGet<{ tree: any }>(`/api/project/tree?path=${encodeURIComponent(path)}&depth=${depth}`),
   projectFile: (path: string) => apiGet(`/api/project/file?path=${encodeURIComponent(path)}`),
   projectRoot: () => apiGet<{ project_root: string }>('/api/project/root'),
+  videoAnalysisSessions: () =>
+    apiGet<{ root: string; sessions: any[] }>('/api/video/analysis/sessions'),
+  videoAnalysisFiles: (conversationId: string, task: string) =>
+    apiGet<{ tree: any }>(
+      `/api/video/analysis/files?conversation_id=${encodeURIComponent(conversationId)}&task=${encodeURIComponent(task)}`,
+    ),
+  videoAnalysisDelete: (conversationId: string, task: string) =>
+    apiDelete(
+      `/api/video/analysis/task?conversation_id=${encodeURIComponent(conversationId)}&task=${encodeURIComponent(task)}`,
+    ),
   setProjectRoot: (projectRoot: string) =>
     apiPost<{ ok: boolean; project_root: string }>('/api/project/root', { project_root: projectRoot }),
 

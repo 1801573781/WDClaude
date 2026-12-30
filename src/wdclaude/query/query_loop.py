@@ -648,6 +648,7 @@ class QueryLoop:
                 ev = build_evidence(
                     path,
                     global_cfg,
+                    conversation_id=str(getattr(self, "conversation_id", "") or "cli_default"),
                     on_progress=_report_progress,
                     check_interrupt=shutdown_mgr.is_interrupted,
                 )

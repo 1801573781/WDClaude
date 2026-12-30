@@ -1,0 +1,13 @@
+{
+  "status": "ok",
+  "source": {
+    "path": "D:/AI/work/.wdclaude/tmp_output/_fake_video_for_test.webm",
+    "name": "_fake_video_for_test.webm"
+  },
+  "counts": {
+    "utterances": 2,
+    "frames": 5,
+    "events": 1
+  },
+  "updated_at": "2026-12-30T07:21:09Z"
+}

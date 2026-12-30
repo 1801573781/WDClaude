@@ -282,6 +282,7 @@ def transcribe_segments(
     hotwords: list[str] | None = None,
     on_progress=None,
     check_interrupt=None,
+    segments_dir: str | Path | None = None,
 ) -> list[TranscriptSegment]:
     """逐分片识别并合并为全局时间锚点的转写清单（spec 5.2 第 3-5 步）。"""
     import numpy as np
@@ -289,7 +290,10 @@ def transcribe_segments(
     hot = list(hotwords or [])
     out: list[TranscriptSegment] = []
     total = max(1, len(segments))
-    work = _cache_dir() / f"slice_{hashlib.sha1(str(wav_path).encode()).hexdigest()[:8]}"
+    if segments_dir:
+        work = Path(str(segments_dir))
+    else:
+        work = _cache_dir() / f"slice_{hashlib.sha1(str(wav_path).encode()).hexdigest()[:8]}"
     work.mkdir(parents=True, exist_ok=True)
     for i, seg in enumerate(segments):
         if check_interrupt is not None and check_interrupt():
@@ -323,6 +327,45 @@ def transcribe_segments(
     return out
 
 
+def _write_audio_outputs(audio_dir: Path, segments, transcript, hotwords) -> None:
+    """把 VAD 分片、逐句转写、热词清单写入任务目录 audio/（spec 第 4 节）。"""
+
+    try:
+        from wdclaude.video.analysis_store import write_json
+
+        vad_items = []
+        for i, seg in enumerate(segments, 1):
+            t0 = int(getattr(seg, "t0_ms", 0) or 0)
+            t1 = int(getattr(seg, "t1_ms", 0) or 0)
+            vad_items.append(
+                {
+                    "index": int(getattr(seg, "index", i)),
+                    "t0_ms": t0,
+                    "t1_ms": t1,
+                    "start_sample": int(getattr(seg, "start_sample", 0) or 0),
+                    "end_sample": int(getattr(seg, "end_sample", 0) or 0),
+                    "duration_ms": max(0, t1 - t0),
+                }
+            )
+        write_json(audio_dir / "vad.json", vad_items)
+        write_json(
+            audio_dir / "transcript.json",
+            [
+                {
+                    "index": i,
+                    "t0_ms": int(ts.t0_ms),
+                    "t1_ms": int(ts.t1_ms),
+                    "text": ts.text,
+                    "confidence": ts.confidence,
+                }
+                for i, ts in enumerate(transcript, 1)
+            ],
+        )
+        write_json(audio_dir / "hotwords.json", list(hotwords or []))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def transcribe_file(
     source: str | Path,
     global_cfg,
@@ -330,9 +373,12 @@ def transcribe_file(
     hotwords: list[str] | None = None,
     on_progress=None,
     check_interrupt=None,
+    audio_dir: str | Path | None = None,
 ) -> tuple[list[TranscriptSegment], int]:
     """从视频/音频文件识别：抽 WAV → VAD 分片 → 混元 ASR → 时间锚点合并。
 
+    audio_dir 指定时（视频分析任务目录的 audio/），整段 WAV、分片、VAD、
+    转写、热词全部落盘到该目录；否则沿用旧的缓存目录。
     Returns:
         (转写清单, 音频时长 ms)
     """
@@ -345,9 +391,14 @@ def transcribe_file(
     merge_gap = int(getattr(video_cfg, "vad_merge_gap_ms", 1200) or 1200)
     max_seg = int(getattr(video_cfg, "max_segment_ms", 240000) or 240000)
 
-    tmp_dir = _cache_dir() / "wav"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    wav_path = tmp_dir / f"{Path(str(source)).stem}.wav"
+    audio_root = Path(str(audio_dir)) if audio_dir else None
+    if audio_root is not None:
+        audio_root.mkdir(parents=True, exist_ok=True)
+        wav_path = audio_root / "audio_16k.wav"
+    else:
+        tmp_dir = _cache_dir() / "wav"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        wav_path = tmp_dir / f"{Path(str(source)).stem}.wav"
     _, duration_ms = extract_wav(source, wav_path, check_interrupt=check_interrupt)
     arr, rate = read_wav_mono(wav_path)
     segments = split_segments(arr, rate, merge_gap_ms=merge_gap, max_segment_ms=max_seg)
@@ -363,8 +414,12 @@ def transcribe_file(
         for seg in segments:
             seg.t0_ms += off_ms
             seg.t1_ms += off_ms
+    segments_dir = (audio_root / "segments") if audio_root is not None else None
     transcript = transcribe_segments(
         wav_path, segments, arr, rate, route,
         hotwords=hotwords, on_progress=on_progress, check_interrupt=check_interrupt,
+        segments_dir=segments_dir,
     )
+    if audio_root is not None:
+        _write_audio_outputs(audio_root, segments, transcript, hotwords)
     return transcript, duration_ms

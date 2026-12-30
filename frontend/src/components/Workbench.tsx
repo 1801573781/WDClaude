@@ -17,23 +17,15 @@ import { Rest } from '../api/client'
 import { useSessionStore } from '../stores/sessionStore'
 import CopyMenu, { type CopyMenuItem, type CopyMenuState } from './CopyMenu'
 
-const TABS = ['工作区', '编码项目', 'Todo', '记忆', 'Bug', 'Token'] as const
+const TABS = ['工作区', '编码项目', '视频分析', '记忆', 'Token'] as const
 type Tab = (typeof TABS)[number]
 
 const TAB_HINT: Record<Tab, string> = {
   工作区: '本次会话生成的文件（图片/视频/文档），可切换「文件列表」或「目录结构」查看，点击文件即可预览内容',
   编码项目: '编码项目目录树，点击文件即可预览内容',
-  Todo: 'AI 当前的任务计划与执行进度',
+  视频分析: '视频处理中间文件（音轨、分句、转写、关键帧、变化事件、对齐信息）',
   记忆: '跨会话的长期记忆概览与条目',
-  Bug: '历史 Bug 库，修改代码时用于提醒',
   Token: '本会话的 Token 消耗统计',
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  pending: '待办',
-  in_progress: '进行中',
-  completed: '已完成',
-  cancelled: '已取消',
 }
 
 // 统计字段的中文标签：面板直接展示中文，不再暴露 layer1_entries 这类内部键名
@@ -365,7 +357,7 @@ interface Props {
   width?: number
 }
 
-export default function Workbench({ todos, artifacts, currentId, tokens, width }: Props) {
+export default function Workbench({ artifacts, currentId, tokens, width }: Props) {
   const [tab, setTab] = useState<Tab>('工作区')
   // 查看方式：文件列表 / 目录结构（二者只能选一）
   const [viewMode, setViewMode] = useState<ViewMode>('list')
@@ -379,6 +371,11 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
   const [loading, setLoading] = useState(false)
   const [filePreview, setFilePreview] = useState<any>(null)
   const [fileMessage, setFileMessage] = useState('')
+  const [videoSessions, setVideoSessions] = useState<any[]>([])
+  const [videoRoot, setVideoRoot] = useState('')
+  const [videoTaskKey, setVideoTaskKey] = useState('')
+  const [videoTree, setVideoTree] = useState<any>(null)
+  const [showAllSessions, setShowAllSessions] = useState(false)
   const [recallQuery, setRecallQuery] = useState('')
   const [recallResult, setRecallResult] = useState<any>(null)
   // 记忆长耗时操作（提取/整理/进化，整理一次要 20 秒以上）的执行中状态
@@ -391,6 +388,19 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
   const splitDrag = useRef<{ startY: number; startHeight: number } | null>(null)
   const [vDragging, setVDragging] = useState(false)
   const [splitTop, setSplitTop] = useState<number | null>(null)
+  // 视频分析页签的两级上下分割（任务列表 / 中间文件 / 预览）
+  const videoSplitRef = useRef<HTMLDivElement>(null)
+  const videoTopRef = useRef<HTMLDivElement>(null)
+  const videoBottomRef = useRef<HTMLDivElement>(null)
+  const videoTreeRef = useRef<HTMLDivElement>(null)
+  const videoDrag = useRef<{
+    kind: 'videoTop' | 'videoTree'
+    startY: number
+    startHeight: number
+  } | null>(null)
+  const [vDragKind, setVDragKind] = useState<'' | 'videoTop' | 'videoTree'>('')
+  const [videoTopH, setVideoTopH] = useState<number | null>(null)
+  const [videoTreeH, setVideoTreeH] = useState<number | null>(null)
   // 产物记录移除（store 动作：调用后端接口并同步本会话产物列表）
   const removeArtifact = useSessionStore((s) => s.removeArtifact)
   const clearArtifacts = useSessionStore((s) => s.clearArtifacts)
@@ -447,6 +457,56 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     }
   }, [vDragging])
 
+  const startVideoDrag = (event: ReactMouseEvent, kind: 'videoTop' | 'videoTree') => {
+    event.preventDefault()
+    const el = kind === 'videoTop' ? videoTopRef.current : videoTreeRef.current
+    if (!el) return
+    videoDrag.current = {
+      kind,
+      startY: event.clientY,
+      startHeight: el.getBoundingClientRect().height,
+    }
+    setVDragKind(kind)
+  }
+
+  useEffect(() => {
+    if (!vDragKind) return
+    const endDrag = () => {
+      videoDrag.current = null
+      setVDragKind('')
+    }
+    const onMove = (event: MouseEvent) => {
+      const state = videoDrag.current
+      if (!state) return
+      if (event.buttons === 0) {
+        endDrag()
+        return
+      }
+      const dy = event.clientY - state.startY
+      if (state.kind === 'videoTop') {
+        const box = videoSplitRef.current?.getBoundingClientRect()
+        const upperLimit = box ? Math.max(100, box.height - 120) : Number.POSITIVE_INFINITY
+        setVideoTopH(Math.min(Math.max(state.startHeight + dy, 80), upperLimit))
+      } else {
+        const box = videoBottomRef.current?.getBoundingClientRect()
+        const upperLimit = box ? Math.max(100, box.height - 120) : Number.POSITIVE_INFINITY
+        setVideoTreeH(Math.min(Math.max(state.startHeight + dy, 80), upperLimit))
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', endDrag)
+    window.addEventListener('pointerup', endDrag)
+    window.addEventListener('pointercancel', endDrag)
+    window.addEventListener('blur', endDrag)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', endDrag)
+      window.removeEventListener('pointerup', endDrag)
+      window.removeEventListener('pointercancel', endDrag)
+      window.removeEventListener('blur', endDrag)
+    }
+  }, [vDragKind])
+
   const notify = (text: string, ok: boolean) => {
     setMessage(text)
     setMessageOk(ok)
@@ -496,6 +556,8 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     setFileMessage('')
     setFilePreview(null)
     setRecallResult(null)
+    setVideoTaskKey('')
+    setVideoTree(null)
     if (target === '工作区') {
       setPreview(null)
       setPreviewMessage('')
@@ -509,14 +571,13 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           Rest.memoryEntries(50).catch(() => ({ entries: [] })),
         ])
         setData({ stats, entries: Array.isArray(entries?.entries) ? entries.entries : [] })
-      } else if (target === 'Bug') {
-        const [stats, list] = await Promise.all([
-          Rest.bugStats().catch(() => null),
-          Rest.bugList(50).catch(() => ({ items: [] })),
-        ])
-        setData({ stats, list: Array.isArray(list?.items) ? list.items : [] })
       } else if (target === '编码项目') {
         setData(await Rest.projectTree('', 3))
+      } else if (target === '视频分析') {
+        const res = await Rest.videoAnalysisSessions()
+        setVideoRoot(String(res?.root || ''))
+        setVideoSessions(Array.isArray(res?.sessions) ? res.sessions : [])
+        setData({ ok: true })
       } else if (target === 'Token') {
         setData(tokens || (currentId ? await Rest.tokens(currentId) : null))
       }
@@ -543,6 +604,44 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     } catch (error: any) {
       setFilePreview(null)
       setFileMessage(error?.message || '读取失败')
+    }
+  }
+
+  const openVideoTask = async (convId: string, task: string) => {
+    const key = `${convId}/${task}`
+    if (videoTaskKey === key) {
+      setVideoTaskKey('')
+      setVideoTree(null)
+      return
+    }
+    setVideoTaskKey(key)
+    setVideoTree(null)
+    setFilePreview(null)
+    setFileMessage('')
+    setVideoTreeH(null)
+    try {
+      const res = await Rest.videoAnalysisFiles(convId, task)
+      setVideoTree(res?.tree || null)
+    } catch (error: any) {
+      setFileMessage(error?.message || '加载失败')
+    }
+  }
+
+  const deleteVideoTask = async (convId: string, task: string, video: string) => {
+    if (!window.confirm(`删除视频任务「${video || task}」的中间文件？`)) return
+    try {
+      await Rest.videoAnalysisDelete(convId, task)
+      if (videoTaskKey === `${convId}/${task}`) {
+        setVideoTaskKey('')
+        setVideoTree(null)
+        setFilePreview(null)
+      }
+      const res = await Rest.videoAnalysisSessions()
+      setVideoRoot(String(res?.root || ''))
+      setVideoSessions(Array.isArray(res?.sessions) ? res.sessions : [])
+      notify('已删除视频任务', true)
+    } catch (error: any) {
+      notify(error?.message || '删除失败', false)
     }
   }
 
@@ -624,36 +723,15 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
       </div>
       <div
         className={`panel-body${
-          tab === '工作区' || tab === '编码项目' ? ' panel-body-split' : ''
+          tab === '工作区' || tab === '编码项目' || tab === '视频分析' ? ' panel-body-split' : ''
         }`}
       >
         {message && (
           <div className={`panel-toast badge ${messageOk ? 'ok' : 'err'}`}>{message}</div>
         )}
-        <div className="panel-hint">{TAB_HINT[tab]}</div>
+        {TAB_HINT[tab] && <div className="panel-hint">{TAB_HINT[tab]}</div>}
 
-        {tab === 'Todo' && (
-          <div>
-            <div className="panel-block">
-              <h4>任务计划（{todos.length}）</h4>
-              {todos.length === 0 && (
-                <div className="info-line">暂无任务项。AI 执行多步任务时会在这里实时更新进度</div>
-              )}
-              {todos.map((item, idx) => (
-                <div key={idx} className="todo-row">
-                  <span className={`todo-dot ${String(item.status || '')}`} />
-                  <span className="todo-text">
-                    {item.content || item.title || JSON.stringify(item)}
-                  </span>
-                  <span className="todo-status">
-                    {STATUS_LABEL[String(item.status)] || String(item.status || '')}
-                  </span>
-                </div>
-              ))}
-            </div>
-            {loading && <div className="info-line">加载中…</div>}
-          </div>
-        )}
+
 
         {tab === '工作区' && (
           <div className="vsplit" ref={vsplitRef}>
@@ -958,6 +1036,231 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           </div>
         )}
 
+        {tab === '视频分析' && (
+          <div className="vsplit" ref={videoSplitRef}>
+            <div
+              className={`vsplit-top video-split-top${
+                (videoTree || filePreview) && videoTopH !== null ? ' pinned' : ''
+              }`}
+              ref={videoTopRef}
+              style={
+                (videoTree || filePreview) && videoTopH !== null
+                  ? { height: videoTopH }
+                  : undefined
+              }
+            >
+              <div className="panel-block">
+                <div className="artifact-list-head">
+                  <h4>视频任务</h4>
+                  <button
+                    className="artifact-clear"
+                    title={videoRoot ? `目录：${videoRoot}` : '切换会话范围'}
+                    onClick={() => setShowAllSessions((v) => !v)}
+                  >
+                    {showAllSessions ? '只看本次会话' : '全部会话'}
+                  </button>
+                </div>
+                {loading && <div className="info-line">加载中…</div>}
+                {!loading && videoSessions.length === 0 && (
+                  <div className="info-line">暂无视频分析记录，处理视频/录屏后会显示在这里</div>
+                )}
+                {videoSessions
+                  .filter((s: any) => showAllSessions || s.id === currentId)
+                  .map((s: any) => (
+                    <div className="video-task-group" key={s.id}>
+                      <div className="video-task-session" title={s.id}>
+                        {s.title || s.id}
+                      </div>
+                      {(s.tasks || []).length === 0 && (
+                        <div className="info-line">暂无视频任务</div>
+                      )}
+                      {(s.tasks || []).map((t: any) => (
+                        <div
+                          key={t.task}
+                          className={`video-task-item${
+                            videoTaskKey === `${s.id}/${t.task}` ? ' active' : ''
+                          }`}
+                          title={t.source_path || t.task}
+                          onClick={() => void openVideoTask(String(s.id), String(t.task))}
+                        >
+                          <div className="video-task-line">
+                            <span className="video-task-name">
+                              第 {t.seq || '?'} 次 · {t.video || t.task}
+                            </span>
+                            <span
+                              className={`badge ${
+                                t.status === 'ok'
+                                  ? 'ok'
+                                  : t.status === 'running'
+                                    ? ''
+                                    : 'err'
+                              }`}
+                            >
+                              {t.status === 'ok'
+                                ? '完成'
+                                : t.status === 'partial'
+                                  ? '部分完成'
+                                  : t.status === 'running'
+                                    ? '处理中'
+                                    : String(t.status || '异常')}
+                            </span>
+                          </div>
+                          <div
+                            className="artifact-actions video-task-actions"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              title="打开原视频"
+                              onClick={() =>
+                                runAction('打开', () =>
+                                  Rest.artifactOpen(String(t.source_path || t.path || '')),
+                                )
+                              }
+                            >
+                              <ExternalLink size={13} />
+                            </button>
+                            <button
+                              title="在资源管理器中定位"
+                              onClick={() =>
+                                runAction('定位', () =>
+                                  Rest.artifactReveal(String(t.source_path || t.path || '')),
+                                )
+                              }
+                            >
+                              <FolderOpen size={13} />
+                            </button>
+                            <button
+                              className="artifact-del"
+                              title="删除该任务的中间文件"
+                              onClick={() =>
+                                void deleteVideoTask(
+                                  String(s.id),
+                                  String(t.task),
+                                  String(t.video || ''),
+                                )
+                              }
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          <div className="video-task-meta">
+                            {(t.started_at || '').replace('T', ' ').replace('Z', '')}
+                            {t.summary ? ` · ${t.summary}` : ''}
+                          </div>
+                          {t.status !== 'ok' && t.status !== 'running' && (t.asr_error || t.error) && (
+                            <div className="video-task-meta err">
+                              {String(t.asr_error || t.error).slice(0, 60)}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+              </div>
+            </div>
+            {(videoTree || filePreview) && (
+              <div
+                className={`vsplit-handle${vDragKind === 'videoTop' ? ' active' : ''}`}
+                title="拖动调整任务列表与中间文件区的高度"
+                onMouseDown={(event) => startVideoDrag(event, 'videoTop')}
+              />
+            )}
+            {(videoTree || filePreview || fileMessage) && (
+              <div className="vsplit-bottom video-split-bottom" ref={videoBottomRef}>
+                {fileMessage && <div className="badge err">{fileMessage}</div>}
+                {videoTree && (
+                  <div
+                    className="panel-block"
+                    ref={videoTreeRef}
+                    style={
+                      filePreview && videoTreeH !== null
+                        ? { flex: '0 0 auto', height: videoTreeH }
+                        : undefined
+                    }
+                  >
+                    <h4>中间文件</h4>
+                    <div className="tree">
+                      <TreeNode
+                        node={videoTree}
+                        depth={0}
+                        onOpen={openFile}
+                        onLoadChildren={loadChildren}
+                        onOpenExternal={(path) => runAction('打开', () => Rest.artifactOpen(path))}
+                        onReveal={(path) => runAction('定位', () => Rest.artifactReveal(path))}
+                        onMenu={(event, node) =>
+                          openCopyMenu(
+                            event,
+                            copyItems(
+                              String(node?.name || ''),
+                              String(node?.path || ''),
+                              node?.type === 'dir' ? '名称' : '文件名',
+                            ),
+                          )
+                        }
+                        activePath={filePreview?.path}
+                      />
+                    </div>
+                  </div>
+                )}
+                {videoTree && filePreview && (
+                  <div
+                    className={`vsplit-handle${vDragKind === 'videoTree' ? ' active' : ''}`}
+                    title="拖动调整中间文件与预览区的高度"
+                    onMouseDown={(event) => startVideoDrag(event, 'videoTree')}
+                  />
+                )}
+                {filePreview && (
+                  <div className="panel-block artifact-preview">
+                    <div className="artifact-preview-head">
+                      <h4>{filePreview.name || filePreview.path}</h4>
+                      <div className="artifact-actions">
+                        <button
+                          title="打开"
+                          onClick={() => runAction('打开', () => Rest.artifactOpen(filePreview.path))}
+                        >
+                          <ExternalLink size={13} />
+                        </button>
+                        <button
+                          title="在资源管理器中定位"
+                          onClick={() => runAction('定位', () => Rest.artifactReveal(filePreview.path))}
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      className="artifact-preview-path"
+                      title="右键复制文件名或路径"
+                      onContextMenu={(event) =>
+                        openCopyMenu(
+                          event,
+                          copyItems(String(filePreview.name || ''), String(filePreview.path || '')),
+                        )
+                      }
+                    >
+                      {filePreview.path}
+                    </div>
+                    {filePreview.kind === 'image' && (
+                      <img
+                        className="artifact-image"
+                        src={Rest.artifactDownloadUrl(filePreview.path)}
+                        alt={filePreview.name || 'image'}
+                      />
+                    )}
+                    {filePreview.kind !== 'image' && (
+                      <pre className="artifact-text">
+                        {filePreview.content
+                          ? String(filePreview.content)
+                          : '该文件不支持文本预览，可点击「打开」查看'}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === '记忆' && (
           <div>
             <div className="panel-actions">
@@ -1025,50 +1328,7 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           </div>
         )}
 
-        {tab === 'Bug' && (
-          <div>
-            <div className="panel-actions">
-              <button onClick={() => load('Bug')} disabled={loading}>
-                刷新
-              </button>
-              <button onClick={() => runAction('提取', () => Rest.bugAction('ext'))}>提取</button>
-            </div>
-            <div className="panel-block">
-              <h4>Bug 统计</h4>
-              {loading && <div className="info-line">加载中…</div>}
-              {!loading && <StatsView stats={data?.stats} />}
-            </div>
-            <div className="panel-block">
-              <h4>Bug 记录（{data?.list?.length ?? 0}）</h4>
-              {(data?.list || []).length === 0 && !loading && (
-                <div className="info-line">暂无 Bug 记录，点击「提取」从会话日志中提取</div>
-              )}
-              {(data?.list || []).map((item: any, idx: number) => (
-                <div className="list-row" key={idx} title={JSON.stringify(item)}>
-                  <span className="list-row-text">
-                    {item.title || item.summary || item.content || JSON.stringify(item)}
-                  </span>
-                  {item.module && <span className="list-row-meta">{item.module}</span>}
-                </div>
-              ))}
-            </div>
-            <div className="panel-block">
-              <h4>召回测试</h4>
-              <div className="recall-row">
-                <input
-                  value={recallQuery}
-                  placeholder="输入查询词，测试 Bug 召回"
-                  onChange={(event) => setRecallQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') void runRecall('bug')
-                  }}
-                />
-                <button onClick={() => runRecall('bug')}>召回</button>
-              </div>
-              {recallResult && <pre className="artifact-text">{JSON.stringify(recallResult, null, 2)}</pre>}
-            </div>
-          </div>
-        )}
+
 
         {tab === 'Token' && (
           <div className="panel-block">

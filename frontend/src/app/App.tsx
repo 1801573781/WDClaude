@@ -49,7 +49,9 @@ function storeNumber(key: string, value: number): void {
   }
 }
 
-const PATH_TOKEN_RE = /^(?:[A-Za-z]:[\\/]|\/|~[\\/])\S*$/
+// 只把「纯 ASCII 路径」当附件路径 token：中文紧跟路径的整句（如 'D:/x.md，生成代码'）
+// 是用户真实提问，不能剔除，否则标题会被截成只剩几个中文字。
+const PATH_TOKEN_RE = /^(?:[A-Za-z]:[\\/]|\/|~[\\/])[\x21-\x7e]*$/
 
 function collapseSpaces(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
@@ -64,6 +66,17 @@ function collapseSpaces(text: string): string {
  * - 纯附件路径输入（只上传了视频/图片，没有文字）：直接显示路径本身，
  *   绝不能跳过它去取更早的消息，否则标题会长期停留在上一条命令/对话上。
  */
+// 内嵌在文本中的绝对路径（路径本身只含 ASCII 可见字符；可紧贴中文、无空格）
+const EMBEDDED_PATH_RE = /(?:[A-Za-z]:[\\/]|(?<![\w.])\/|~[\\/])[\x21-\x7e]*/g
+
+/** 把文本中内嵌的绝对路径替换为文件名（只保留可读部分）。 */
+function shortenPaths(text: string): string {
+  return text.replace(EMBEDDED_PATH_RE, (raw) => {
+    const cleaned = raw.replace(/\\/g, '/').replace(/\/+$/, '')
+    return cleaned.split('/').pop() || raw
+  })
+}
+
 function deriveHeaderTitle(
   messages: ChatMessage[],
   conv: any,
@@ -80,10 +93,13 @@ function deriveHeaderTitle(
       return { currentTitle: full.slice(0, 30), currentTitleFull: full }
     }
     const tokens = raw.split(/\s+/).filter(Boolean)
-    const textTokens = tokens.filter((tok) => !PATH_TOKEN_RE.test(tok))
-    if (textTokens.length > 0) {
-      const full = collapseSpaces(textTokens.join(' '))
-      return { currentTitle: full.slice(0, 30), currentTitleFull: full }
+    const hasText = tokens.some((tok) => !PATH_TOKEN_RE.test(tok))
+    if (hasText) {
+      // 路径替换成文件名（只保留可读部分），避免标题被长目录占满、截断后只剩几个字；
+      // 路径与中文粘连（无空格）时同样把 token 内部内嵌的路径替换掉。
+      const displayTokens = tokens.map((tok) => shortenPaths(tok))
+      const full = collapseSpaces(displayTokens.join(' ')) || collapseSpaces(raw)
+      return { currentTitle: full.slice(0, 30), currentTitleFull: collapseSpaces(raw) }
     }
     // 纯附件路径输入：完整路径就是这条用户输入（不截断，由 CSS 省略显示）
     const fullPath = collapseSpaces(raw)

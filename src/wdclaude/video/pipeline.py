@@ -229,15 +229,93 @@ def _pick_frames_in_window(all_frames: list[EvidenceFrame], t0: int, t1: int, mi
     return picked[:max(min_frames, 3)]
 
 
+def _finalize_task_dir(task_dir: Path, ev: VideoEvidence, global_cfg, conversation_id: str) -> None:
+    """把 evidence 写成任务目录下的全部中间文件（spec/video_analysis_spec.md 第 4 节）。"""
+
+    from wdclaude.video.analysis_store import analysis_cfg, write_json, write_meta, write_text_file
+
+    cfg = analysis_cfg(global_cfg)
+    info = ev.stream
+    frames_list = [{"id": f.id, "t_ms": f.t_ms, "file": Path(f.path).name} for f in ev.frames]
+    events_list = [
+        {
+            "t_ms": e.t_ms,
+            "bbox": list(e.bbox),
+            "area": e.area,
+            "before": Path(e.before).name if e.before else "",
+            "after": Path(e.after).name if e.after else "",
+            "crop": Path(e.crop).name if e.crop else "",
+        }
+        for e in ev.events
+    ]
+    write_json(task_dir / "events.json", events_list)
+    timeline = {
+        "origin": "video_first_frame_pts = 0ms",
+        "duration_ms": info.duration_ms,
+        "width": info.width,
+        "height": info.height,
+        "fps": info.fps,
+        "vfr": info.vfr,
+        "has_audio": info.has_audio,
+        "video_start_ms": info.video_start_ms,
+        "audio_start_ms": info.audio_start_ms,
+        "audio_offset_ms": info.audio_offset_ms,
+        "frames": frames_list,
+        "events": events_list,
+        "utterances": [
+            {
+                "index": u.index,
+                "text": u.text,
+                "t0_ms": u.t0_ms,
+                "t1_ms": u.t1_ms,
+                "low_confidence": u.low_confidence,
+                "frames": [f.id for f in u.frames],
+                "events": [{"t_ms": e.t_ms, "bbox": list(e.bbox)} for e in u.events],
+            }
+            for u in ev.utterances
+        ],
+    }
+    write_json(task_dir / "timeline.json", timeline)
+    save_evidence(ev)
+    if cfg.get("write_readable", True):
+        try:
+            write_text_file(task_dir / "evidence.md", _evidence_text_listing(ev))
+        except Exception:  # noqa: BLE001
+            pass
+    status = "partial" if ev.asr_error else "ok"
+    write_meta(
+        task_dir,
+        {
+            "task": task_dir.name,
+            "conversation_id": conversation_id,
+            "status": status,
+            "asr_error": ev.asr_error or "",
+            "has_audio": bool(ev.has_audio),
+            "duration_ms": int(ev.duration_ms or info.duration_ms or 0),
+            "summary": ev.summary,
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "counts": {
+                "utterances": len(ev.utterances),
+                "frames": len(ev.frames),
+                "events": len(ev.events),
+            },
+        },
+    )
+
+
 def build_evidence(
     video_path: str | Path,
     global_cfg=None,
     *,
+    conversation_id: str = "",
+    session_title: str = "",
     on_progress=None,
     check_interrupt=None,
 ) -> VideoEvidence:
     """跑完整五层管线（除注入），返回 VideoEvidence。
 
+    conversation_id 用于在 <工作区>/video_analysis/<会话>/<任务>/ 下落盘中间文件
+    （spec/video_analysis_spec.md）；为空时按 cli_default 处理。
     on_progress(stage: str, pct: float) / check_interrupt() -> bool
     """
     from wdclaude.video.frames import _dhash  # noqa: F401  (惰性确认 frames 模块可用)
@@ -261,7 +339,31 @@ def build_evidence(
     _progress("读取视频信息", 0.02)
     info = probe(src)
 
-    work = work_dir_for(src)
+    conversation = str(conversation_id or "").strip() or "cli_default"
+    task_dir = None
+    write_meta = None
+    write_json = None
+    try:
+        from wdclaude.video.analysis_store import (
+            analysis_cfg,
+            cleanup_quota,
+            create_task_dir,
+            unmark_active,
+            write_json as _write_json,
+            write_meta as _write_meta,
+        )
+
+        write_json = _write_json
+        write_meta = _write_meta
+        if bool(analysis_cfg(global_cfg).get("enabled", True)):
+            task_dir = create_task_dir(
+                conversation, src, session_title=session_title, global_cfg=global_cfg
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"创建视频分析任务目录失败，回退旧目录: {exc}")
+        task_dir = None
+
+    work = task_dir if task_dir is not None else work_dir_for(src)
     frames_dir = work / "frames"
     ev = VideoEvidence(
         source=str(src).replace("\\", "/"),
@@ -270,6 +372,29 @@ def build_evidence(
         has_audio=info.has_audio,
         duration_ms=info.duration_ms,
     )
+    try:
+        _stat = src.stat()
+        _source_meta = {
+            "path": str(src).replace("\\", "/"),
+            "name": src.name,
+            "size": int(_stat.st_size),
+            "mtime": int(_stat.st_mtime),
+        }
+    except OSError:
+        _source_meta = {"path": str(src).replace("\\", "/"), "name": src.name, "size": 0, "mtime": 0}
+    if task_dir is not None and write_meta is not None:
+        write_meta(
+            task_dir,
+            {
+                "task": task_dir.name,
+                "conversation_id": conversation,
+                "session_title": session_title or "",
+                "video": src.name,
+                "source": _source_meta,
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "status": "running",
+            },
+        )
 
     # ---------- 第三层：画面（先抽帧，后面与语音配对） ----------
     frames_cfg = _cfg(cfg, "frames")
@@ -329,6 +454,7 @@ def build_evidence(
                 hotwords=hotwords,
                 on_progress=lambda p: _progress("识别语音内容", 0.45 + 0.35 * float(p)),
                 check_interrupt=_interrupted,
+                audio_dir=(work / "audio") if task_dir is not None else None,
             )
             for ts in transcript:
                 segment_texts.append((ts.t0_ms, ts.t1_ms, ts.text))
@@ -337,6 +463,19 @@ def build_evidence(
             logger.warning(f"语音识别失败（保留画面证据）: {exc}")
     else:
         _progress("无音轨，跳过语音", 0.5)
+    if task_dir is not None and write_json is not None and not (info.has_audio and ev.asr_error == ""):
+        # 无音轨（或 ASR 失败）：仍写空的分句/转写清单，方便「视频分析」页签完整展示
+        try:
+            audio_out = work / "audio"
+            audio_out.mkdir(parents=True, exist_ok=True)
+            if not (audio_out / "vad.json").exists():
+                write_json(audio_out / "vad.json", [])
+            if not (audio_out / "transcript.json").exists():
+                write_json(audio_out / "transcript.json", [])
+            if not (audio_out / "hotwords.json").exists():
+                write_json(audio_out / "hotwords.json", [])
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------- 第四层：证据对装配 ----------
     _progress("整理画面证据", 0.85)
@@ -364,10 +503,25 @@ def build_evidence(
     # 空 stage 表示「进度阶段结束」，前端回到耗时显示
     _progress("", 1.0)
     ev.summary = _evidence_summary(ev)
-    try:
-        enforce_quota(int(_cfg(cfg, "max_store_mb", 2048) or 2048), keep_dirs={str(work)})
-    except Exception:  # noqa: BLE001
-        pass
+    if task_dir is not None:
+        try:
+            _finalize_task_dir(task_dir, ev, global_cfg, conversation)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"写入视频分析中间文件失败: {exc}")
+        finally:
+            try:
+                unmark_active(task_dir)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                cleanup_quota(global_cfg)
+            except Exception:  # noqa: BLE001
+                pass
+    else:
+        try:
+            enforce_quota(int(_cfg(cfg, "max_store_mb", 2048) or 2048), keep_dirs={str(work)})
+        except Exception:  # noqa: BLE001
+            pass
     return ev
 
 
@@ -558,17 +712,36 @@ def save_evidence(ev: VideoEvidence) -> str:
             "fps": ev.stream.fps,
             "has_audio": ev.stream.has_audio,
         }
+        payload.setdefault("meta", "meta.json")
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return str(out).replace("\\", "/")
     except Exception:  # noqa: BLE001
         return ""
 
 
-def load_evidence(video_path: str | Path) -> VideoEvidence | None:
-    """读取已保存的证据包（若存在）；不存在返回 None。"""
+def task_dir_for_video(video_path: str | Path) -> Path | None:
+    """按原视频路径查找最新的视频分析任务目录（spec 第 5 节），找不到返回 None。"""
     try:
-        work = work_dir_for(video_path)
-        p = work / "evidence.json"
+        from wdclaude.video.analysis_store import find_task_dir
+
+        found = find_task_dir(video_path)
+        if found is not None and found.is_dir():
+            return found
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def load_evidence(video_path: str | Path) -> VideoEvidence | None:
+    """读取已保存的证据包（若存在）；先找视频分析任务目录，再兼容旧目录。"""
+    try:
+        work = task_dir_for_video(video_path)
+        if work is not None:
+            p = work / "evidence.json"
+            if p.is_file():
+                return evidence_from_dict(json.loads(p.read_text(encoding="utf-8")))
+        old = work_dir_for(video_path)
+        p = old / "evidence.json"
         if p.is_file():
             return evidence_from_dict(json.loads(p.read_text(encoding="utf-8")))
     except Exception:  # noqa: BLE001

@@ -295,10 +295,17 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
             "frame_height": 720,
             "jpeg_quality": 80,
         },
+        "analysis": {
+            "enabled": True,
+            "root": "",
+            "max_store_mb": 2048,
+            "max_tasks_per_session": 50,
+            "write_readable": True,
+        },
     }
     if isinstance(video_raw, dict):
         for k, v in video_raw.items():
-            if k in ("hotwords", "frames", "evidence", "inject") and isinstance(v, dict):
+            if k in ("hotwords", "frames", "evidence", "inject", "analysis") and isinstance(v, dict):
                 nested = dict(video_cfg.get(k) or {})
                 nested.update(v)
                 video_cfg[k] = nested
@@ -326,6 +333,34 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
     for key in ("extensions", "audio_extensions"):
         if not isinstance(video_cfg.get(key), list):
             video_cfg[key] = [video_cfg.get(key)] if video_cfg.get(key) else []
+    # 视频分析中间文件目录（spec/video_analysis_spec.md 第 7 节）
+    analysis_cfg = dict(video_cfg.get("analysis") or {})
+    for key, fallback in (
+        ("enabled", True),
+        ("root", ""),
+        ("max_store_mb", 2048),
+        ("max_tasks_per_session", 50),
+        ("write_readable", True),
+    ):
+        if key not in analysis_cfg:
+            analysis_cfg[key] = fallback
+    for key in ("enabled", "write_readable"):
+        val = analysis_cfg.get(key)
+        if isinstance(val, str):
+            analysis_cfg[key] = val.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            analysis_cfg[key] = bool(val)
+    for key, fallback in (("max_store_mb", 2048), ("max_tasks_per_session", 50)):
+        try:
+            analysis_cfg[key] = int(analysis_cfg.get(key))
+        except (TypeError, ValueError):
+            analysis_cfg[key] = fallback
+    if analysis_cfg["max_store_mb"] < 32:
+        analysis_cfg["max_store_mb"] = 32
+    if analysis_cfg["max_tasks_per_session"] < 0:
+        analysis_cfg["max_tasks_per_session"] = 0
+    analysis_cfg["root"] = str(analysis_cfg.get("root") or "").strip()
+    video_cfg["analysis"] = analysis_cfg
     merged["video"] = video_cfg
 
     # ---------- Computer Use 配置规范化（spec/computer_use_design.md 第七章第 7 节）----------

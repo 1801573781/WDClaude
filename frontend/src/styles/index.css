@@ -2902,6 +2902,114 @@ textarea:focus {
   color: var(--err);
 }
 
+/* ---------- 视频分析页签 ---------- */
+
+.video-task-group {
+  margin-bottom: 10px;
+}
+
+.video-task-session {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+  margin: 6px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-task-item {
+  cursor: pointer;
+  padding: 7px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  margin-bottom: 6px;
+  background: #fff;
+}
+
+.video-task-item:hover {
+  background: var(--bg-soft);
+}
+
+.video-task-item.active {
+  background: var(--accent-soft);
+  border-color: #c7d2fe;
+  color: var(--accent-ink);
+}
+
+.video-task-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.video-task-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: normal;
+  word-break: break-all;
+  line-height: 1.45;
+}
+
+.video-task-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.video-task-meta.err {
+  color: var(--err);
+}
+
+/* 上半区任务列表适当限高，给下半区文件树留出足够高度 */
+.video-split-top {
+  max-height: 46%;
+}
+
+.video-split-top .panel-block {
+  overflow: auto;
+}
+
+.video-split-top.pinned {
+  max-height: none;
+}
+
+.video-split-bottom {
+  gap: 0;
+}
+
+.video-split-bottom .panel-block {
+  border: 1px solid var(--border);
+}
+
+.video-split-bottom .panel-block h4 {
+  margin-bottom: 4px;
+}
+
+.video-split-bottom .vsplit-handle {
+  margin: 0;
+}
+
+.video-task-actions {
+  margin-top: 6px;
+  justify-content: flex-end;
+}
+
+.video-task-actions button {
+  height: 24px;
+}
+
+.list-row-meta.err {
+  color: var(--err);
+}
+
 @media (max-width: 1100px) {
   .chat-inner {
     padding: 20px 16px 32px;
