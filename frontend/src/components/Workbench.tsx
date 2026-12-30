@@ -17,17 +17,16 @@ import { Rest } from '../api/client'
 import { useSessionStore } from '../stores/sessionStore'
 import CopyMenu, { type CopyMenuItem, type CopyMenuState } from './CopyMenu'
 
-const TABS = ['产物', '文件', 'Todo', '记忆', 'Bug', 'Token', '项目'] as const
+const TABS = ['工作区', '编码项目', 'Todo', '记忆', 'Bug', 'Token'] as const
 type Tab = (typeof TABS)[number]
 
 const TAB_HINT: Record<Tab, string> = {
-  产物: '本次会话生成的文件（图片/视频/文档），点击可预览、打开或定位',
-  文件: '项目目录树，点击文件即可预览内容',
+  工作区: '本次会话生成的文件（图片/视频/文档），可切换「文件列表」或「目录结构」查看，点击文件即可预览内容',
+  编码项目: '编码项目目录树，点击文件即可预览内容',
   Todo: 'AI 当前的任务计划与执行进度',
   记忆: '跨会话的长期记忆概览与条目',
   Bug: '历史 Bug 库，修改代码时用于提醒',
   Token: '本会话的 Token 消耗统计',
-  项目: '当前项目根目录',
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -66,6 +65,49 @@ function fmtNum(value: any): string {
   return n.toLocaleString('zh-CN')
 }
 
+type ViewMode = 'list' | 'tree'
+
+/** 一条产物 = 文件；按路径分段折叠成目录树节点（目录在前、文件在后，同级按名称排序）。 */
+function buildArtifactTree(items: any[]): any[] {
+  const root: any = { name: '', path: '', type: 'dir', children: [] }
+  for (const item of items) {
+    const raw = String(item?.path || '').replace(/\\/g, '/')
+    if (!raw) continue
+    const segs = raw.split('/').filter(Boolean)
+    if (segs.length === 0) continue
+    let node = root
+    let acc = ''
+    segs.forEach((seg, idx) => {
+      acc = acc ? `${acc}/${seg}` : seg
+      const isFile = idx === segs.length - 1
+      let child = (node.children as any[]).find(
+        (c: any) => (c.type === 'dir') === !isFile && c.name === seg,
+      )
+      if (!child) {
+        child = isFile
+          ? { ...item, name: seg, path: acc, type: 'file' }
+          : { name: seg, path: acc, type: 'dir', children: [] }
+        node.children.push(child)
+      }
+      if (isFile && child.type === 'file') {
+        // 同名同路径只保留最后一条记录
+        Object.assign(child, item, { name: seg, path: acc, type: 'file' })
+      }
+      node = child
+    })
+  }
+  const sortNode = (dir: any) => {
+    if (!Array.isArray(dir.children)) return
+    dir.children.sort((a: any, b: any) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1
+      return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')
+    })
+    dir.children.forEach((c: any) => sortNode(c))
+  }
+  sortNode(root)
+  return root.children
+}
+
 function StatsView({ stats }: { stats: any }) {
   if (stats === null || stats === undefined) return <div className="info-line">暂无数据</div>
   if (typeof stats !== 'object') return <div className="info-line">{String(stats)}</div>
@@ -91,6 +133,8 @@ function TreeNode({
   onOpen,
   onMenu,
   onLoadChildren,
+  onOpenExternal,
+  onReveal,
   activePath,
 }: {
   node: any
@@ -98,6 +142,8 @@ function TreeNode({
   onOpen: (path: string) => void
   onMenu?: (event: ReactMouseEvent, node: any) => void
   onLoadChildren?: (node: any) => Promise<any[]>
+  onOpenExternal?: (path: string) => void
+  onReveal?: (path: string) => void
   activePath?: string
 }) {
   const isDir = node?.type === 'dir'
@@ -159,6 +205,28 @@ function TreeNode({
         )}
         <span className="tree-name">{node?.name || node?.path}</span>
         {loading && <span className="tree-name"> …</span>}
+        {(onOpenExternal || onReveal) && (
+          <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
+            {!isDir && onOpenExternal && (
+              <button
+                className="tree-action"
+                title="打开"
+                onClick={() => onOpenExternal(String(node?.path || ''))}
+              >
+                <ExternalLink size={13} />
+              </button>
+            )}
+            {onReveal && (
+              <button
+                className="tree-action"
+                title="在资源管理器中定位"
+                onClick={() => onReveal(String(node?.path || ''))}
+              >
+                <FolderOpen size={13} />
+              </button>
+            )}
+          </span>
+        )}
       </div>
       {isDir &&
         open &&
@@ -170,6 +238,118 @@ function TreeNode({
             onOpen={onOpen}
             onMenu={onMenu}
             onLoadChildren={onLoadChildren}
+            onOpenExternal={onOpenExternal}
+            onReveal={onReveal}
+            activePath={activePath}
+          />
+        ))}
+    </div>
+  )
+}
+
+/** 产物目录树：按文件夹层级展示产物，点击文件行预览，右键复制路径。 */
+function ArtifactTreeNode({
+  node,
+  depth,
+  collapsed,
+  onToggleDir,
+  onPick,
+  onOpenExternal,
+  onReveal,
+  onMenu,
+  activePath,
+}: {
+  node: any
+  depth: number
+  collapsed: Record<string, boolean>
+  onToggleDir: (path: string) => void
+  onPick: (item: any) => void
+  onOpenExternal?: (path: string) => void
+  onReveal?: (path: string) => void
+  onMenu: (event: ReactMouseEvent, item: any, isDir: boolean) => void
+  activePath?: string
+}) {
+  const isDir = node?.type === 'dir'
+  const path = String(node?.path || '')
+  const isCollapsed = Boolean(collapsed[path])
+  const children: any[] = Array.isArray(node?.children) ? node.children : []
+
+  if (!isDir) {
+    return (
+      <div
+        className={`tree-row artifact-tree-row ${path === activePath ? 'active' : ''}`}
+        style={{ paddingLeft: depth * 14 + 4 }}
+        onClick={() => onPick(node)}
+        onContextMenu={(event) => onMenu(event, node, false)}
+        title={path}
+      >
+        <span className="tree-spacer" />
+        <span className={`artifact-tree-icon artifact-icon-${node.kind || 'text'}`}>
+          {node.kind === 'video' ? (
+            <Film size={13} />
+          ) : node.kind === 'image' ? (
+            <ImageIcon size={13} />
+          ) : (
+            <FileText size={13} />
+          )}
+        </span>
+        <span className="tree-name">{node?.name || path}</span>
+        <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
+          {onOpenExternal && (
+            <button className="tree-action" title="打开" onClick={() => onOpenExternal(path)}>
+              <ExternalLink size={13} />
+            </button>
+          )}
+          {onReveal && (
+            <button
+              className="tree-action"
+              title="在资源管理器中定位"
+              onClick={() => onReveal(path)}
+            >
+              <FolderOpen size={13} />
+            </button>
+          )}
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="tree-node">
+      <div
+        className="tree-row"
+        style={{ paddingLeft: depth * 14 + 4 }}
+        onClick={() => onToggleDir(path)}
+        onContextMenu={(event) => onMenu(event, node, true)}
+        title={path}
+      >
+        {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+        {isCollapsed ? <Folder size={13} /> : <FolderOpen size={13} />}
+        <span className="tree-name">{node?.name || path}</span>
+        {onReveal && (
+          <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
+            <button
+              className="tree-action"
+              title="在资源管理器中定位"
+              onClick={() => onReveal(path)}
+            >
+              <FolderOpen size={13} />
+            </button>
+          </span>
+        )}
+      </div>
+      {!isCollapsed &&
+        children.map((child: any) => (
+          <ArtifactTreeNode
+            key={child?.path || child?.name}
+            node={child}
+            depth={depth + 1}
+            collapsed={collapsed}
+            onToggleDir={onToggleDir}
+            onPick={onPick}
+            onOpenExternal={onOpenExternal}
+            onReveal={onReveal}
+            onMenu={onMenu}
             activePath={activePath}
           />
         ))}
@@ -186,7 +366,11 @@ interface Props {
 }
 
 export default function Workbench({ todos, artifacts, currentId, tokens, width }: Props) {
-  const [tab, setTab] = useState<Tab>('产物')
+  const [tab, setTab] = useState<Tab>('工作区')
+  // 查看方式：文件列表 / 目录结构（二者只能选一）
+  const [viewMode, setViewMode] = useState<ViewMode>('list')
+  // 目录结构模式下折叠的目录 path 集合（默认全部展开）
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({})
   const [data, setData] = useState<any>(null)
   const [message, setMessage] = useState('')
   const [preview, setPreview] = useState<any>(null)
@@ -201,6 +385,12 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
   const [memBusy, setMemBusy] = useState('')
   const [copyMenu, setCopyMenu] = useState<CopyMenuState | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  // 上下分割：列表/目录树与预览区之间的可拖动把手
+  const vsplitRef = useRef<HTMLDivElement>(null)
+  const splitTopRef = useRef<HTMLDivElement>(null)
+  const splitDrag = useRef<{ startY: number; startHeight: number } | null>(null)
+  const [vDragging, setVDragging] = useState(false)
+  const [splitTop, setSplitTop] = useState<number | null>(null)
   // 产物记录移除（store 动作：调用后端接口并同步本会话产物列表）
   const removeArtifact = useSessionStore((s) => s.removeArtifact)
   const clearArtifacts = useSessionStore((s) => s.clearArtifacts)
@@ -210,6 +400,52 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
       previewRef.current?.scrollIntoView({ block: 'nearest' })
     }
   }, [preview])
+
+  const beginSplitDrag = (event: ReactMouseEvent) => {
+    event.preventDefault()
+    const topEl = splitTopRef.current
+    if (!topEl) return
+    splitDrag.current = {
+      startY: event.clientY,
+      startHeight: topEl.getBoundingClientRect().height,
+    }
+    setVDragging(true)
+  }
+
+  useEffect(() => {
+    const endDrag = () => {
+      if (!splitDrag.current && !vDragging) return
+      splitDrag.current = null
+      setVDragging(false)
+    }
+    const onMove = (event: MouseEvent) => {
+      const state = splitDrag.current
+      if (!state) return
+      if (event.buttons === 0) {
+        endDrag()
+        return
+      }
+      const box = vsplitRef.current?.getBoundingClientRect()
+      const upperLimit = box ? Math.max(100, box.height - 120) : Number.POSITIVE_INFINITY
+      const next = Math.min(
+        Math.max(state.startHeight + (event.clientY - state.startY), 80),
+        upperLimit,
+      )
+      setSplitTop(next)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', endDrag)
+    window.addEventListener('pointerup', endDrag)
+    window.addEventListener('pointercancel', endDrag)
+    window.addEventListener('blur', endDrag)
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', endDrag)
+      window.removeEventListener('pointerup', endDrag)
+      window.removeEventListener('pointercancel', endDrag)
+      window.removeEventListener('blur', endDrag)
+    }
+  }, [vDragging])
 
   const notify = (text: string, ok: boolean) => {
     setMessage(text)
@@ -260,7 +496,7 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     setFileMessage('')
     setFilePreview(null)
     setRecallResult(null)
-    if (target === '产物') {
+    if (target === '工作区') {
       setPreview(null)
       setPreviewMessage('')
       return
@@ -279,12 +515,10 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           Rest.bugList(50).catch(() => ({ items: [] })),
         ])
         setData({ stats, list: Array.isArray(list?.items) ? list.items : [] })
-      } else if (target === '文件') {
+      } else if (target === '编码项目') {
         setData(await Rest.projectTree('', 3))
       } else if (target === 'Token') {
         setData(tokens || (currentId ? await Rest.tokens(currentId) : null))
-      } else if (target === '项目') {
-        setData(await Rest.projectRoot())
       }
     } catch (error: any) {
       setMessage(error?.message || '加载失败')
@@ -340,6 +574,12 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
     notify('已清空产物记录', true)
   }
 
+  const toggleDir = (path: string) => {
+    setCollapsedDirs((prev) => ({ ...prev, [path]: !prev[path] }))
+  }
+
+  const artifactTree = buildArtifactTree(artifacts)
+
   const rootPath = String(data?.tree?.path || '')
 
   const openCopyMenu = (event: ReactMouseEvent, items: CopyMenuItem[]) => {
@@ -382,13 +622,15 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           <RefreshCw size={12} className={loading ? 'spin' : ''} />
         </button>
       </div>
-      <div className="panel-body">
-        <div className="panel-hint">{TAB_HINT[tab]}</div>
+      <div
+        className={`panel-body${
+          tab === '工作区' || tab === '编码项目' ? ' panel-body-split' : ''
+        }`}
+      >
         {message && (
-          <div className={`badge ${messageOk ? 'ok' : 'err'}`} style={{ marginBottom: 8, display: 'inline-block' }}>
-            {message}
-          </div>
+          <div className={`panel-toast badge ${messageOk ? 'ok' : 'err'}`}>{message}</div>
         )}
+        <div className="panel-hint">{TAB_HINT[tab]}</div>
 
         {tab === 'Todo' && (
           <div>
@@ -413,11 +655,32 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           </div>
         )}
 
-        {tab === '产物' && (
-          <div>
+        {tab === '工作区' && (
+          <div className="vsplit" ref={vsplitRef}>
+            <div
+              className={`vsplit-top${preview && splitTop !== null ? ' pinned' : ''}`}
+              ref={splitTopRef}
+              style={preview && splitTop !== null ? { height: splitTop } : undefined}
+            >
             <div className="panel-block">
               <div className="artifact-list-head">
-                <h4>产物（{artifacts.length}）</h4>
+                <div className="artifact-list-title">
+                  <h4>文件数：{artifacts.length}</h4>
+                </div>
+                <div className="artifact-view-switch" role="tablist" aria-label="查看方式">
+                  <button
+                    className={`${viewMode === 'list' ? 'active' : ''}`}
+                    onClick={() => setViewMode('list')}
+                  >
+                    文件列表
+                  </button>
+                  <button
+                    className={`${viewMode === 'tree' ? 'active' : ''}`}
+                    onClick={() => setViewMode('tree')}
+                  >
+                    目录结构
+                  </button>
+                </div>
                 {artifacts.length > 0 && (
                   <button
                     className="artifact-clear"
@@ -430,11 +693,39 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                 )}
               </div>
               {artifacts.length === 0 && (
-                <div className="info-line">暂无产物，生成图片/视频/文件后会显示在这里，可预览和下载</div>
+                <div className="info-line">暂无文件，生成图片/视频/文档后会显示在这里，可预览和下载</div>
               )}
-              {artifacts.map((item, idx) => (
+              {viewMode === 'tree' && artifacts.length > 0 && (
+                <div className="tree artifact-tree">
+                  {artifactTree.map((node: any) => (
+                    <ArtifactTreeNode
+                      key={node?.path || node?.name}
+                      node={node}
+                      depth={0}
+                      collapsed={collapsedDirs}
+                      onToggleDir={toggleDir}
+                      onPick={(item) => previewArtifact(item)}
+                      onOpenExternal={(p) => runAction('打开', () => Rest.artifactOpen(p))}
+                      onReveal={(p) => runAction('定位', () => Rest.artifactReveal(p))}
+                      onMenu={(event, item, isDir) =>
+                        openCopyMenu(
+                          event,
+                          copyItems(
+                            String(item?.name || ''),
+                            String(item?.path || ''),
+                            isDir ? '目录名' : '文件名',
+                          ),
+                        )
+                      }
+                      activePath={preview?.path}
+                    />
+                  ))}
+                </div>
+              )}
+              {viewMode === 'list' &&
+                artifacts.map((item, idx) => (
                 <div
-                  key={idx}
+                  key={`${item?.path || idx}-${idx}`}
                   className={`artifact-row clickable ${preview?.path === item.path ? 'active' : ''}`}
                   onClick={() => previewArtifact(item)}
                   onContextMenu={(event) =>
@@ -461,11 +752,10 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                   </div>
                   <div className="artifact-actions" onClick={(e) => e.stopPropagation()}>
                     <button
-                      title="用系统默认程序打开"
+                      title="打开"
                       onClick={() => runAction('打开', () => Rest.artifactOpen(item.path))}
                     >
                       <ExternalLink size={13} />
-                      打开
                     </button>
                     <button
                       title="在资源管理器中定位"
@@ -493,6 +783,16 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                 </div>
               ))}
             </div>
+            </div>
+            {preview && (
+              <div
+                className={`vsplit-handle${vDragging ? ' active' : ''}`}
+                title="拖动调整列表与预览区的高度"
+                onMouseDown={beginSplitDrag}
+              />
+            )}
+            {(preview || previewMessage) && (
+            <div className="vsplit-bottom">
             {previewMessage && <div className="badge err">{previewMessage}</div>}
             {preview && (
               <div className="panel-block artifact-preview" ref={previewRef}>
@@ -500,18 +800,16 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                   <h4>预览：{preview.name}</h4>
                   <div className="artifact-actions">
                     <button
-                      title="用系统默认程序打开"
+                      title="打开"
                       onClick={() => runAction('打开', () => Rest.artifactOpen(preview.path))}
                     >
                       <ExternalLink size={13} />
-                      打开
                     </button>
                     <button
                       title="在资源管理器中定位"
                       onClick={() => runAction('定位', () => Rest.artifactReveal(preview.path))}
                     >
                       <FolderOpen size={13} />
-                      文件夹
                     </button>
                     <a
                       className="artifact-download"
@@ -556,13 +854,20 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                 )}
               </div>
             )}
+            </div>
+            )}
           </div>
         )}
 
-        {tab === '文件' && (
-          <div>
+        {tab === '编码项目' && (
+          <div className="vsplit" ref={vsplitRef}>
+            <div
+              className={`vsplit-top${filePreview && splitTop !== null ? ' pinned' : ''}`}
+              ref={splitTopRef}
+              style={filePreview && splitTop !== null ? { height: splitTop } : undefined}
+            >
             <div className="panel-block">
-              <h4>项目目录</h4>
+              <h4>编码项目目录</h4>
               {loading && <div className="info-line">加载中…</div>}
               {!loading && data?.tree ? (
                 <div className="tree">
@@ -571,6 +876,8 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                     depth={0}
                     onOpen={openFile}
                     onLoadChildren={loadChildren}
+                    onOpenExternal={(path) => runAction('打开', () => Rest.artifactOpen(path))}
+                    onReveal={(path) => runAction('定位', () => Rest.artifactReveal(path))}
                     onMenu={(event, node) =>
                       openCopyMenu(
                         event,
@@ -588,6 +895,16 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                 !loading && <div className="info-line">点击「刷新」加载项目目录</div>
               )}
             </div>
+            </div>
+            {filePreview && (
+              <div
+                className={`vsplit-handle${vDragging ? ' active' : ''}`}
+                title="拖动调整列表与预览区的高度"
+                onMouseDown={beginSplitDrag}
+              />
+            )}
+            {(filePreview || fileMessage) && (
+            <div className="vsplit-bottom">
             {fileMessage && <div className="badge err">{fileMessage}</div>}
             {filePreview && (
               <div className="panel-block artifact-preview">
@@ -595,11 +912,16 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                   <h4>{filePreview.name || filePreview.path}</h4>
                   <div className="artifact-actions">
                     <button
-                      title="用系统默认程序打开"
+                      title="打开"
                       onClick={() => runAction('打开', () => Rest.artifactOpen(filePreview.path))}
                     >
                       <ExternalLink size={13} />
-                      打开
+                    </button>
+                    <button
+                      title="在资源管理器中定位"
+                      onClick={() => runAction('定位', () => Rest.artifactReveal(filePreview.path))}
+                    >
+                      <FolderOpen size={13} />
                     </button>
                   </div>
                 </div>
@@ -630,6 +952,8 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
                   </pre>
                 )}
               </div>
+            )}
+            </div>
             )}
           </div>
         )}
@@ -791,14 +1115,6 @@ export default function Workbench({ todos, artifacts, currentId, tokens, width }
           </div>
         )}
 
-        {tab === '项目' && (
-          <div className="panel-block">
-            <h4>项目根</h4>
-            <div className="artifact-preview-path">
-              {data?.project_root || '点击标签加载'}
-            </div>
-          </div>
-        )}
       </div>
       <CopyMenu
         menu={copyMenu}

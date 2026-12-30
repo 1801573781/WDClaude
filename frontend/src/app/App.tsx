@@ -106,7 +106,6 @@ export default function App() {
     workspace: '',
   })
   const [showSettings, setShowSettings] = useState(false)
-  const [draft, setDraft] = useState('')
   const [category, setCategory] = useState(CATEGORIES[0].key)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showWorkbench, setShowWorkbench] = useState(() => window.innerWidth > 1100)
@@ -716,8 +715,6 @@ export default function App() {
                 </div>
                 <Composer
                   hero
-                  value={draft}
-                  onChange={setDraft}
                   running={running}
                   busy={commandRunning}
                   commands={commands}
@@ -742,8 +739,6 @@ export default function App() {
 
           {!isEmpty && (
             <Composer
-              value={draft}
-              onChange={setDraft}
               running={running}
               busy={commandRunning}
               commands={commands}

@@ -1,8 +1,6 @@
 @echo off
+rem Æô¶¯ WDClaude CLI£¨½»»¥Ê½ÖÕ¶ËÓ¦ÓÃ£©
 chcp 65001 >nul
-rem å¯åŠ¨ WDClaude CLIï¼ˆäº¤äº’å¼ç»ˆç«¯åº”ç”¨ï¼‰
 cd /d "%~dp0"
 set PYTHONPATH=%~dp0src
 python -m wdclaude %*
-
-

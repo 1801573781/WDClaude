@@ -1442,6 +1442,13 @@ textarea:focus {
   margin: 0;
 }
 
+/* 预览卡片外框本身已可滚动（.vsplit-bottom > .panel-block），
+   正文不再单独滚动，避免出现内外两个滚动条 */
+.artifact-preview .artifact-text {
+  max-height: none;
+  overflow: visible;
+}
+
 /* ---------- 右键复制菜单 ---------- */
 
 .copy-menu {
@@ -2334,10 +2341,24 @@ textarea:focus {
 }
 
 .panel-body {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   padding: 12px;
   font-size: 13px;
+}
+
+/* 工作台操作提示：浮在右上角，不参与文档流。
+   若留在流内，提示出现/消失会让下方目录树整体上下位移，
+   鼠标所在行随之变化，看起来像选中底色在跳动。 */
+.panel-toast {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 6;
+  padding: 2px 8px;
+  background: #fff;
+  box-shadow: var(--shadow-sm);
 }
 
 .panel-actions {
@@ -2422,6 +2443,40 @@ textarea:focus {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tree-row .tree-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* 目录树行按钮：尺寸与间隔和产物列表的按钮完全一致
+   （height 26px / padding 0 7px / 圆角 6px / 容器 gap 6px） */
+.tree-action {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.tree-action:hover {
+  background: var(--accent-soft);
+  border-color: #c7d2fe;
+  color: var(--accent-ink);
 }
 
 /* 任务行 */
@@ -2652,6 +2707,163 @@ textarea:focus {
 .perm-panel.answered.collapsed .perm-fields,
 .perm-panel.answered.collapsed .perm-result {
   margin-top: 8px;
+}
+
+/* ---------- 产物查看方式切换 ---------- */
+
+.artifact-list-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.artifact-count {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.artifact-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border-soft);
+}
+
+.artifact-view-switch button {
+  font-size: 11px;
+  height: 24px;
+  min-width: 58px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.artifact-view-switch button:hover {
+  color: var(--text);
+}
+
+.artifact-view-switch button.active {
+  background: #fff;
+  color: var(--accent-ink);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 工作台上下分割（文件列表 / 项目目录树 与 预览区） */
+
+.panel-body-split {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vsplit {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 上半区（文件列表 / 目录树）：外壳不滚动，由里面的卡片自己滚动，
+   卡片始终贴合容器高度，四周圆角边框（含下边框）完整可见。 */
+.vsplit-top {
+  flex: 1 1 auto;
+  min-height: 80px;
+  max-height: 65%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 没有预览区时上半区独占全部高度，不再限制在 65% */
+.vsplit-top:only-child {
+  max-height: none;
+}
+
+.vsplit-top.pinned {
+  flex: 0 0 auto;
+  max-height: none;
+}
+
+.vsplit-bottom {
+  flex: 1 1 0;
+  min-height: 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.vsplit-top > .panel-block,
+.vsplit-bottom > .panel-block {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.vsplit-handle {
+  flex-shrink: 0;
+  height: 12px;
+  margin: 2px 0;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.vsplit-handle::before {
+  content: '';
+  width: 48px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: background 0.15s, width 0.15s;
+}
+
+.vsplit-handle:hover::before,
+.vsplit-handle.active::before {
+  background: var(--accent);
+  width: 64px;
+}
+
+/* 产物目录结构 */
+
+.artifact-tree {
+  padding: 2px 0;
+}
+
+.artifact-tree-row {
+  cursor: pointer;
+}
+
+.artifact-tree-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  background: var(--bg-soft);
+  color: var(--text-soft);
+}
+
+.artifact-tree-icon.artifact-icon-image {
+  background: #ecfdf3;
+  color: #16a34a;
+}
+
+.artifact-tree-icon.artifact-icon-video {
+  background: #eef2ff;
+  color: #4d6bfe;
 }
 
 /* ---------- 产物列表删除 ---------- */

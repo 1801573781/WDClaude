@@ -34,7 +34,7 @@ class ArtifactService:
 
         target = self.projects.resolve(path)
         if not target.exists() or target.is_dir():
-            raise FileNotFoundError_(f"产物不存在：{target}")
+            raise FileNotFoundError_(f"文件不存在：{target}")
 
         suffix = target.suffix.lower()
         if suffix in {".xlsx", ".xls"}:
@@ -101,7 +101,7 @@ class ArtifactService:
 
         target = self.projects.resolve(path)
         if not target.exists() or target.is_dir():
-            raise FileNotFoundError_(f"产物不存在：{target}")
+            raise FileNotFoundError_(f"文件不存在：{target}")
         return {
             "path": str(target),
             "name": target.name,
@@ -116,8 +116,8 @@ class ArtifactService:
 
         target = self.projects.resolve(path)
         if not target.exists():
-            raise FileNotFoundError_(f"产物不存在：{target}")
-        if target.is_dir():
+            raise FileNotFoundError_(f"文件不存在：{target}")
+        if target.is_dir() and not reveal:
             raise FileNotFoundError_(f"目标是目录，不能作为文件打开：{target}")
 
         if sys.platform.startswith("win"):

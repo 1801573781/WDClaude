@@ -1,11 +1,11 @@
 @echo off
-chcp 65001 >nul
-rem ===== å¯åŠ¨ WDClaude Web åŽç«¯ï¼ˆFastAPI + WebSocketï¼‰=====
-rem é»˜è®¤åœ°å€ï¼šhttp://127.0.0.1:8765ï¼ˆå‰ç«¯é™æ€èµ„æºæ¥è‡ª frontend/distï¼Œæ— éœ€å¦èµ·å‰ç«¯ï¼‰
-rem å¯é€‰å‚æ•°ç›´æŽ¥é€ä¼ ï¼Œä¾‹å¦‚ï¼š
+rem ===== Æô¶¯ WDClaude Web ºó¶Ë£¨FastAPI + WebSocket£©=====
+rem Ä¬ÈÏµØÖ·£ºhttp://127.0.0.1:8765£¨Ç°¶Ë¾²Ì¬×ÊÔ´À´×Ô frontend/dist£¬ÎÞÐèÁíÆðÇ°¶Ë£©
+rem ¿ÉÑ¡²ÎÊýÖ±½ÓÍ¸´«£¬ÀýÈç£º
 rem   start_web.bat --port 8765
 rem   start_web.bat --host 0.0.0.0 --port 8765
-rem   start_web.bat --web-password æ–°å£ä»¤
+rem   start_web.bat --web-password ÐÂ¿ÚÁî
+chcp 65001 >nul
 cd /d "%~dp0"
 set PYTHONPATH=%~dp0src
 python -m wdclaude --web %*

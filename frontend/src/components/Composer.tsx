@@ -3,8 +3,6 @@ import { ArrowUp, FileText, Loader2, Paperclip, Square, Video, X } from 'lucide-
 import { Rest } from '../api/client'
 
 interface Props {
-  value: string
-  onChange: (value: string) => void
   running: boolean
   busy?: boolean
   onSend: (text: string) => void
@@ -49,8 +47,6 @@ function renumberDisplayNames(items: Attachment[]): Attachment[] {
 }
 
 export default function Composer({
-  value,
-  onChange,
   running,
   busy = false,
   onSend,
@@ -59,10 +55,15 @@ export default function Composer({
   placeholder = DEFAULT_PLACEHOLDER,
   hero = false,
 }: Props) {
+  // 输入草稿保存在 Composer 自身：若放在 App 顶层，每次按键都会触发整个 App 重渲染，
+  // 重建全部对话时间线（Timeline / TurnCard / Workbench），导致打字明显卡顿。
+  const [value, setValue] = useState('')
+  const onChange = setValue
   const ref = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState('')
+  const [uploadingLabel, setUploadingLabel] = useState('上传中')
   const dragDepth = useRef(0)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [preview, setPreview] = useState<Attachment | null>(null)
@@ -179,7 +180,18 @@ export default function Composer({
     if (!files) return
     const list = Array.from(files).filter((f) => f && f.name)
     if (list.length === 0) return
-    setUploading(list.length === 1 ? list[0].name : `${list.length} 个文件`)
+    // 录屏文件是「视频生成」管线产物，提示语用「正在生成中」而不是「正在上传」
+    const isVideo = list.every((f) => /\.(webm|mp4|mov|mkv)$/i.test(f.name))
+    setUploading(
+      isVideo
+        ? list.length === 1
+          ? list[0].name
+          : `${list.length} 个视频`
+        : list.length === 1
+          ? list[0].name
+          : `${list.length} 个文件`,
+    )
+    setUploadingLabel(isVideo ? '正在生成中' : '上传中')
     const added: Attachment[] = []
     const failures: string[] = []
     for (const file of list) {
@@ -478,7 +490,12 @@ export default function Composer({
               </button>
             )}
             {recording && <span className="composer-uploading">录屏中：{recSeconds}秒</span>}
-            {uploading && <span className="composer-uploading">上传中：{uploading}</span>}
+            {uploading && (
+              <span className="composer-uploading">
+                {uploadingLabel}
+                {uploadingLabel === '正在生成中' ? '' : `：${uploading}`}
+              </span>
+            )}
             {hero && <span className="composer-tip">Enter 发送 / Shift+Enter 换行</span>}
             {running ? (
               <button className="icon-btn stop-btn" title="停止生成" onClick={onInterrupt}>
