@@ -207,3 +207,30 @@ computer_use:
   screenshot_max_long_edge: 1280   # 截图最长边上限（物理像素）
   keep_image_frames: 2             # 上下文中保留的最近截图帧数
   deny_list: []                    # 追加到默认拒绝清单的关键词（如 ["keepass"]）
+
+# Browser Use（spec/browser_use_design.md）
+# 默认关闭：enabled=false 时注册表为空，解析/分发/提示词与现有功能完全一致
+browser_use:
+  enabled: false                # 功能总开关
+  mode: "launch"                # launch | attach
+  cdp_port: 0                   # 0=自动选空闲端口；attach 时填具体端口（如 9222）
+  cdp_host: "127.0.0.1"
+  chrome_path: ""               # 空=自动探测 Chrome / Edge
+  user_data_dir: ""             # 空=B/.wdclaude/browser_use/profile
+  headless: false
+  auto_launch: true
+  attach_enabled: false         # 是否允许 attach 用户已有 Chrome（默认关）
+  request_timeout: 20.0
+  max_steps: 300
+  max_actions_per_minute: 300
+  snapshot_max_nodes: 120
+  snapshot_max_chars: 6000
+  snapshot_name_max_chars: 60
+  screenshot_max_long_edge: 1280
+  allow_eval: false             # browser_eval 默认禁用
+  allow_file_url: false         # file:// 导航默认禁止
+  download_dir: "browser_use/downloads"
+  domain_allow_list: []
+  domain_deny_list: []
+  audit_log: "log/browser_use/audit.jsonl"
+  deny_list: []

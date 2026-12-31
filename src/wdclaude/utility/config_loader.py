@@ -138,6 +138,94 @@ def _normalize_computer_use(raw: dict) -> dict:
     return out
 
 
+def _normalize_browser_use(raw: dict) -> dict:
+    """Browser Use 配置段规范化（spec/browser_use_design.md 第 8 章）。
+
+    与 computer_use 同名配置项语义与默认值保持一致；
+    enabled 默认 False（关闭即与现有功能逐字等价）。
+    """
+    defaults = {
+        "enabled": False,
+        "mode": "launch",
+        "cdp_port": 0,
+        "cdp_host": "127.0.0.1",
+        "chrome_path": "",
+        "user_data_dir": "",
+        "headless": False,
+        "auto_launch": True,
+        "attach_enabled": False,
+        "request_timeout": 20.0,
+        "max_steps": 300,
+        "max_actions_per_minute": 300,
+        "snapshot_max_nodes": 120,
+        "snapshot_max_chars": 6000,
+        "snapshot_name_max_chars": 60,
+        "screenshot_max_long_edge": 1280,
+        "allow_eval": False,
+        "allow_file_url": False,
+        "download_dir": "browser_use/downloads",
+        "domain_allow_list": [],
+        "domain_deny_list": [],
+        "audit_log": "log/browser_use/audit.jsonl",
+        "deny_list": [],
+    }
+    out = dict(defaults)
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            out[k] = v
+
+    def _as_bool(key):
+        val = out.get(key)
+        if isinstance(val, str):
+            out[key] = val.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            out[key] = bool(val)
+
+    def _as_int(key, minimum=None):
+        try:
+            out[key] = int(out.get(key))
+        except (TypeError, ValueError):
+            out[key] = int(defaults[key])
+        if minimum is not None and out[key] < minimum:
+            out[key] = minimum
+
+    def _as_float(key, minimum=None):
+        try:
+            out[key] = float(out.get(key))
+        except (TypeError, ValueError):
+            out[key] = float(defaults[key])
+        if minimum is not None and out[key] < minimum:
+            out[key] = minimum
+
+    for k in ("enabled", "headless", "auto_launch", "attach_enabled",
+              "allow_eval", "allow_file_url"):
+        _as_bool(k)
+    _as_int("cdp_port", 0)
+    _as_int("max_steps", 1)
+    _as_int("max_actions_per_minute", 1)
+    _as_int("snapshot_max_nodes", 1)
+    _as_int("snapshot_max_chars", 200)
+    _as_int("snapshot_name_max_chars", 8)
+    _as_int("screenshot_max_long_edge", 320)
+    _as_float("request_timeout", 1.0)
+
+    mode = str(out.get("mode") or "launch").strip().lower()
+    out["mode"] = mode if mode in ("launch", "attach") else "launch"
+
+    for k in ("domain_allow_list", "domain_deny_list", "deny_list"):
+        if not isinstance(out.get(k), list):
+            if isinstance(out.get(k), str) and out.get(k).strip():
+                out[k] = [x.strip() for x in out.get(k).split(",") if x.strip()]
+            else:
+                out[k] = []
+
+    for k in ("cdp_host", "chrome_path", "user_data_dir", "download_dir", "audit_log"):
+        out[k] = str(out.get(k) or "")
+    if not out["cdp_host"]:
+        out["cdp_host"] = "127.0.0.1"
+    return out
+
+
 class _DynamicBasePath:
     """base_path 兼容层：属性值由 PathResolver 动态计算，YAML 中的 base_path 段无效。
 
@@ -370,6 +458,12 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
     if not isinstance(cu_raw, dict):
         cu_raw = {}
     merged["computer_use"] = _normalize_computer_use(cu_raw)
+
+    # ---------- Browser Use 配置规范化（spec/browser_use_design.md 第 8 章）----------
+    bu_raw = merged.get("browser_use") if isinstance(merged, dict) else None
+    if not isinstance(bu_raw, dict):
+        bu_raw = {}
+    merged["browser_use"] = _normalize_browser_use(bu_raw)
 
     # ---------- 记忆库单一化：base_dir 固定注入（v2.0 第 8 章，无视 YAML 写死值）----------
     backend_cfg = merged.get(memory_backend) if memory_backend else None

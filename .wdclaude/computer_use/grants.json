@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "grants": {
+    "__system_input__": {
+      "scope": "always",
+      "signer": "",
+      "version": "",
+      "granted_at": 1798731538.6811097,
+      "categories": [
+        "input_action"
+      ]
+    }
+  }
+}

@@ -42,7 +42,23 @@ _SELF_RESTART_PATTERNS = [
 ]
 
 # LLM 可能输出占位符作为命令，必须检测并拒绝
+# 注意：只能整体精确匹配，禁止子串匹配——否则含 "bash" 子串的合法命令
+# （如 echo hello_cmd_bash）会被误拦。
 _INVALID_COMMAND_TOKENS = ["命令", "shell 命令", "<bash>", "bash"]
+
+
+def _is_placeholder_command(text: str) -> bool:
+    """整条命令是否只是占位符（LLM 误输出的 <bash>/bash/命令 等）。
+
+    只做整体比较，不做子串匹配：合法命令里出现 bash 字样不应被拒绝。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if raw in _INVALID_COMMAND_TOKENS:
+        return True
+    norm = raw.strip("<>/ ").lower()
+    return any(norm == tok.strip("<>/ ").lower() for tok in _INVALID_COMMAND_TOKENS)
 # 严禁用外部命令搜索文件内容（findstr 受代码页影响，PowerShell 受执行策略影响），文件搜索应走 <file_view>
 _FILE_SEARCH_BLOCKLIST = [
     "findstr", "Select-String", "grep", "rg ", "ag ",
@@ -50,14 +66,50 @@ _FILE_SEARCH_BLOCKLIST = [
 ]
 
 
+def _is_interrupted() -> bool:
+    """安全点轮询：优雅退出/Web 中断标志是否已置位。"""
+    try:
+        from wdclaude.utility.shutdown import shutdown_mgr
+
+        return bool(shutdown_mgr.is_interrupted())
+    except Exception:
+        return False
+
+
+def _kill_tree(proc) -> None:
+    """终止子进程及其整棵进程树（Windows 用 taskkill /T；其他平台回退 kill）。"""
+    try:
+        import subprocess as _sp
+        import sys as _sys
+
+        if _sys.platform == "win32":
+            _sp.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, timeout=10,
+            )
+            return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
 def tool_bash(command: str) -> str:
     """执行 shell 命令"""
     stripped = command.strip()
     if not stripped:
         return "[BLOCKED] 无效命令：空命令。请提供实际的 shell 命令。"
-    for token in _INVALID_COMMAND_TOKENS:
-        if token in stripped:
-            return f"[BLOCKED] 无效命令：'{command}'。请提供真实的 shell 命令，例如 dir、echo 等。"
+    if _is_placeholder_command(stripped):
+        return f"[BLOCKED] 无效命令：'{command}'。请提供真实的 shell 命令，例如 dir、echo 等。"
+
+    # 安全点轮询：Web 停止按钮 / CLI Ctrl+C 已请求中断时，不再启动新命令
+    if _is_interrupted():
+        return (
+            "[INTERRUPTED] 收到中断请求，未执行命令。\n"
+            "任务正在安全退出，不要再发起新的工具调用。"
+        )
 
     # 拦截终止/重启自身后端的命令：AI 运行在 wdclaude 进程内，杀掉它 = 自杀
     for pattern, label in _SELF_RESTART_PATTERNS:
@@ -79,19 +131,81 @@ def tool_bash(command: str) -> str:
                 f"正确做法：使用 <file_view> 读取文件后在上下文中分析，不要依赖外部命令行工具进行内容搜索。"
             )
 
+    import os
+    import subprocess as _sp
+    import tempfile
+    import time
+
+    timeout_seconds = 30
+    # 先切换 CMD 代码页为 UTF-8（65001），避免中文输出乱码
+    full_command = f"chcp 65001 >nul 2>&1 && {command}"
+
+    # 输出重定向到临时文件而不是 PIPE：
+    # 子进程（chrome / robocopy 等）会继承句柄；用 PIPE 时，即使 timeout 到期
+    # 杀掉 cmd.exe，subprocess.run 内部再次 communicate() 仍要等所有孙进程
+    # 关闭管道——表现为永远卡在 bash 工具调用里（两次事故的根因）。
+    out_path = os.path.join(
+        tempfile.gettempdir(), f"wdclaude_bash_{os.getpid()}_{time.time_ns()}.out"
+    )
+    err_path = out_path + ".err"
     try:
-        # 先切换 CMD 代码页为 UTF-8（65001），避免中文输出乱码
-        full_command = f"chcp 65001 >nul 2>&1 && {command}"
-        result = subprocess.run(
-            full_command, shell=True, capture_output=True, text=True, timeout=30,
-            encoding="utf-8", errors="replace"
-        )
-        output = result.stdout
-        if result.stderr:
-            output += f"\n[stderr]\n{result.stderr}"
-        if result.returncode != 0:
-            output += f"\n[exit code {result.returncode}]"
-        # 剥离 ANSI/VT 转义序列，防止子进程控制码污染终端状态
-        return _strip_ansi(output) or "（命令执行完毕，无输出）"
+        with open(out_path, "wb") as fout, open(err_path, "wb") as ferr:
+            proc = _sp.Popen(
+                full_command, shell=True, stdin=_sp.DEVNULL,
+                stdout=fout, stderr=ferr,
+            )
     except Exception as e:
         return f"执行错误：{e}"
+
+    # 轮询等待：既响应超时，也响应中断标志（这样 Web 停止按钮能打断长命令）
+    timed_out = False
+    interrupted = False
+    deadline = time.monotonic() + timeout_seconds
+    while proc.poll() is None:
+        if _is_interrupted():
+            interrupted = True
+            _kill_tree(proc)
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            _kill_tree(proc)
+            break
+        time.sleep(0.2)
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        _kill_tree(proc)
+
+    def _read_temp(path: str) -> str:
+        try:
+            with open(path, "rb") as f:
+                return f.read(2_000_000).decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+
+    stdout_text = _strip_ansi(_read_temp(out_path))
+    stderr_text = _strip_ansi(_read_temp(err_path))
+    for p in (out_path, err_path):
+        try:
+            os.remove(p)
+        except Exception:
+            pass
+
+    if interrupted:
+        tail = (stdout_text or stderr_text)[-2000:]
+        return "[INTERRUPTED] 收到中断请求，已终止命令及其子进程。" + (f"\n{tail}" if tail else "")
+    if timed_out:
+        tail = (stdout_text or stderr_text)[-2000:]
+        msg = (
+            f"[TIMEOUT] 命令超过 {timeout_seconds} 秒未结束，已终止其进程树。\n"
+            "提示：不要用 bash 启动长期驻留的 GUI/后台进程（如 chrome、start ...）；"
+            "浏览器操作请用 Computer Use / Browser Use 工具。"
+        )
+        return msg + (f"\n已捕获输出（尾部）：\n{tail}" if tail else "")
+
+    output = stdout_text
+    if stderr_text:
+        output += f"\n[stderr]\n{stderr_text}"
+    if proc.returncode not in (0, None):
+        output += f"\n[exit code {proc.returncode}]"
+    return output or "（命令执行完毕，无输出）"

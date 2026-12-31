@@ -244,15 +244,32 @@ def bootstrap_providers(force: bool = False) -> Dict[str, Any]:
 
     enabled = bool(getattr(cu_cfg, "enabled", False) and cu_cfg is not None)
     if not enabled:
-        return {"registered": registered, "skipped": ["computer_use: disabled"]}
+        skipped.append("computer_use: disabled")
+    else:
+        try:
+            from wdclaude.computer_use.provider import ComputerUseProvider
+            provider = ComputerUseProvider(cu_cfg)
+            tool_registry.register(provider)
+            registered.append(provider.name)
+        except Exception as e:
+            skipped.append(f"computer_use: {e}")
 
+    # Browser Use（独立开关；注册失败只记录，不影响 CU 与主流程）
     try:
-        from wdclaude.computer_use.provider import ComputerUseProvider
-        provider = ComputerUseProvider(cu_cfg)
-        tool_registry.register(provider)
-        registered.append(provider.name)
-    except Exception as e:
-        skipped.append(f"computer_use: {e}")
+        bu_cfg = getattr(global_cfg, "browser_use", None)
+    except Exception:
+        bu_cfg = None
+    bu_enabled = bool(getattr(bu_cfg, "enabled", False) and bu_cfg is not None)
+    if not bu_enabled:
+        skipped.append("browser_use: disabled")
+    else:
+        try:
+            from wdclaude.browser_use.provider import BrowserUseProvider
+            bu_provider = BrowserUseProvider(bu_cfg)
+            tool_registry.register(bu_provider)
+            registered.append(bu_provider.name)
+        except Exception as e:
+            skipped.append(f"browser_use: {e}")
 
     return {"registered": registered, "skipped": skipped}
 

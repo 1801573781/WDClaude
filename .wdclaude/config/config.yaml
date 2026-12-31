@@ -182,3 +182,30 @@ computer_use:
   max_level: "L1"
   max_steps: 300            # 单次 Query 的工具步数上限（每个新 Query 重置）
   max_actions_per_minute: 300   # 单位时间动作数上限
+
+# Browser Use（spec/browser_use_design.md）
+# 默认关闭：enabled=false 时注册表为空，解析/分发/提示词与现有功能完全一致
+browser_use:
+  enabled: false                # 功能总开关
+  mode: "launch"                # launch=wdclaude 自启专用 profile 浏览器 | attach=连已有 CDP
+  cdp_port: 0                   # 0=自动选空闲端口；attach 时填具体端口（如 9222）
+  cdp_host: "127.0.0.1"
+  chrome_path: ""               # 空=自动探测 Chrome / Edge
+  user_data_dir: ""             # 空=B/.wdclaude/browser_use/profile
+  headless: false               # 纯抓取可用 true
+  auto_launch: true             # launch 模式连不上时自动启动
+  attach_enabled: false         # 是否允许 attach 用户已有 Chrome（安全开关，默认关）
+  request_timeout: 20.0         # 单次 CDP 请求超时（秒）
+  max_steps: 300                # 单次任务步数上限（每个新 Query 重置）
+  max_actions_per_minute: 300   # 单位时间动作数上限
+  snapshot_max_nodes: 120       # 快照最大节点数
+  snapshot_max_chars: 6000      # 快照最大字符数
+  snapshot_name_max_chars: 60   # 节点 name 截断长度
+  screenshot_max_long_edge: 1280 # 截图最长边上限
+  allow_eval: false             # 是否允许 browser_eval（默认禁用）
+  allow_file_url: false         # 是否允许导航到 file://
+  download_dir: "browser_use/downloads"  # 下载目录（相对 B/.wdclaude）
+  domain_allow_list: []         # 为空=不限
+  domain_deny_list: []
+  audit_log: "log/browser_use/audit.jsonl"
+  deny_list: []                 # 追加到默认拒绝清单的关键词

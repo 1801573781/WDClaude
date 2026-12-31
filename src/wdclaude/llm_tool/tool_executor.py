@@ -535,6 +535,10 @@ def has_tool_tag_shape(text: str) -> bool:
     if _DSML_INVOKE_OPEN_RE.search(text):
         return True
 
+    # 通用逃逸标签（CU provider 工具 <tool name="cua_xxx">）：标签形态探测
+    if _GENERIC_TOOL_OPEN_RE.search(text):
+        return True
+
     for tag in _SELF_CLOSING_TAGS:
         if re.search(rf'<{tag}\s+[a-zA-Z_][\w-]*\s*=', text):
             return True
@@ -771,6 +775,81 @@ def _repair_square_bracket_tools(response: str):
 _GENERIC_TOOL_RE = re.compile(
     r'<\s*tool\s+name\s*=\s*"(.*?)"\s*>([\s\S]*?)<\s*/\s*tool\s*>'
 )
+# 通用逃逸标签开标签 / 闭标签（分开定义：闭合可缺省，兼容模型漏写 </tool>）
+_GENERIC_TOOL_OPEN_RE = re.compile(r'<\s*tool\s+name\s*=\s*"([^"]*)"\s*>')
+_GENERIC_TOOL_CLOSE_RE = re.compile(r'<\s*/\s*tool\s*>')
+
+
+def _iter_generic_tool_blocks(response: str):
+    """枚举通用逃逸标签块（闭合标签可缺省，兼容模型漏写 </tool>）。
+
+    返回 [(name, body, start, end), ...]。
+    未闭合时 body 取到下一个 <tool name="..."> 开标签或文本末尾为止
+    （现场：DeepSeek 连续输出多个 <tool name="cua_...">{json} 且全都不写 </tool>）。
+    """
+    opens = list(_GENERIC_TOOL_OPEN_RE.finditer(response))
+    blocks = []
+    for i, m in enumerate(opens):
+        body_start = m.end()
+        next_open = opens[i + 1].start() if i + 1 < len(opens) else len(response)
+        close_m = _GENERIC_TOOL_CLOSE_RE.search(response, body_start, next_open)
+        if close_m is not None:
+            body_end, span_end = close_m.start(), close_m.end()
+        else:
+            body_end, span_end = next_open, next_open
+        blocks.append((m.group(1) or "", response[body_start:body_end],
+                       m.start(), span_end))
+    return blocks
+
+
+def _extract_json_object(text: str):
+    """从文本中提取首个平衡的 JSON 对象（容忍尾部多余文本）。失败返回 None。"""
+    if not text:
+        return None
+    i = text.find("{")
+    while i != -1:
+        depth = 0
+        in_str = False
+        esc = False
+        for j in range(i, len(text)):
+            ch = text[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[i:j + 1])
+                    except (json.JSONDecodeError, TypeError):
+                        break
+        i = text.find("{", i + 1)
+    return None
+
+
+def _strip_generic_tool_blocks(text: str) -> str:
+    """从正文中剥离 <tool name="...">...</tool> 逃逸标签块（闭合可缺省）。"""
+    if not text or "<" not in text or "name=" not in text:
+        return text
+    blocks = _iter_generic_tool_blocks(text)
+    if not blocks:
+        return text
+    out = []
+    last = 0
+    for _name, _body, start, end in blocks:
+        out.append(text[last:start])
+        last = end
+    out.append(text[last:])
+    return "".join(out).strip()
 
 
 def _parse_generic_tool_tags(response: str):
@@ -804,9 +883,11 @@ def _parse_generic_tool_tags(response: str):
             return response, []
 
     tools = []
-    for m in _GENERIC_TOOL_RE.finditer(response):
-        name = (m.group(1) or "").strip()
-        body = (m.group(2) or "").strip()
+    matched_spans = []
+    for name_raw, body_raw, span_start, span_end in _iter_generic_tool_blocks(response):
+        name = (name_raw or "").strip()
+        body = (body_raw or "").strip()
+        matched_spans.append((span_start, span_end))
 
         # 畸形嵌套 name 归一化（现场：name 里又嵌了一层 name=...）：取最后一个
         # 既是已知工具名的片段
@@ -824,13 +905,17 @@ def _parse_generic_tool_tags(response: str):
 
         params = {}
         if body:
+            parsed = None
             try:
                 parsed = json.loads(body)
-                if isinstance(parsed, dict):
-                    params = parsed
-                elif isinstance(parsed, str):
-                    params = {"value": parsed}
             except (json.JSONDecodeError, TypeError):
+                # JSON 体畸形或尾部带多余文本（未闭合标签场景）：提取首个平衡 JSON 对象
+                parsed = _extract_json_object(body)
+            if isinstance(parsed, dict):
+                params = parsed
+            elif isinstance(parsed, str):
+                params = {"value": parsed}
+            else:
                 # JSON 体畸形：保留原始文本，稍后按工具类型映射到正确参数名
                 params = {"value": body}
 
@@ -854,7 +939,10 @@ def _parse_generic_tool_tags(response: str):
     if not tools:
         return response, []
 
-    remaining = _GENERIC_TOOL_RE.sub("", response).strip()
+    remaining = response
+    for start, end in sorted(matched_spans, reverse=True):
+        remaining = remaining[:start] + remaining[end:]
+    remaining = remaining.strip()
     remaining = re.sub(r'\n{3,}', '\n\n', remaining)
     return remaining, tools
 
@@ -880,6 +968,16 @@ def parse_tools(response: str, reasoning_content: str = ""):
     response = _normalize_dsml_tool_markup(response)
 
     remaining, tools = _parse_tools_strict(response)
+
+    # 兜底0：通用逃逸标签与内建工具同轮共存 → 合并（strict 只认内建标签）。
+    # 现场：同一回复既输出了 <bash>...</bash> 又输了 <tool name="cua_click">...
+    # 若不合并，会因 tools 非空跳过下方兜底 3.5，cua_* 逃逸工具被整段丢弃。
+    if tools and response.strip() and "name=" in response:
+        _g_rem, _g_tools = _parse_generic_tool_tags(response)
+        if _g_tools:
+            tools.extend(_g_tools)
+            remaining = _strip_generic_tool_blocks(remaining)
+            remaining = re.sub(r'\n{3,}', '\n\n', remaining)
 
     # 兜底1：严格解析无工具，对同一 response 尝试宽松解析（处理畸形标签）
     if not tools and response.strip():
