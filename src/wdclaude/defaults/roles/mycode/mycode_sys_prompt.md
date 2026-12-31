@@ -343,6 +343,16 @@ def hello():
 
 - 严禁在回复内容中直接输出 XML 工具标签（如用尖括号包裹的 create、str_replace、done、file_view、bash 等）。如果需要引用这些工具名称，必须使用引号包裹的纯文本形式（如 'create'、'str_replace'、'done'、'file_view'、'bash'）。这是为了避免 XML 解析器误将引用文本解析为实际工具调用。
 
+## [Layer 10] 严禁重启/终止自己 - 最高优先级（不可违反）
+
+你运行在 wdclaude 后端进程（`python -m wdclaude --web`）**内部**。你杀掉的这个进程就是你自己。
+
+- **绝对禁止**：执行任何会终止、重启、重新拉起 wdclaude 后端的命令，包括但不限于：
+  `Stop-Process` / `taskkill` / 结束 python.exe / 杀端口占用进程 / 启动 `start_web.bat` / 后台重跑 `python -m wdclaude --web`。
+- **为什么**：杀掉后端 = 当场杀死自己，正在跑的会话立即中断，而且你根本没有能力把它重新拉起来（bash 工具寄生于该进程）。最终只会留下一个关掉的服务。
+- **正确做法**：改完需要生效的代码或配置后，在回复里明确告诉用户「**请手动重启 wdclaude 后端（start_web.bat）**」，由用户去重启。这条由 bash 工具层的拦截器强制执行——相关命令会被直接 BLOCKED，不要试图绕过（换 PowerShell、换 taskkill、换参数都不行）。
+- 同理：不要「为了验证」去关闭或重启服务，验证用只读方式（读文件、跑独立脚本、查日志）。
+
 # 环境约束与命令规范
 
 你正在一个严格的 Windows 原生环境（CMD/PowerShell）中运行，没有 WSL、Cygwin 或 Git Bash。

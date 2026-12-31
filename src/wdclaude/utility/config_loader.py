@@ -240,7 +240,7 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
     mm = {
         "mode": "cascade",
         "image_lifetime_rounds": -1,
-        "crop_image_lifetime_rounds": 2,
+        "crop_image_lifetime_rounds": 8,
         "image_evict_on_context_pressure": True,
         "pressure_keep_recent_images": 2,
         "image_cache_aware": False,
@@ -250,7 +250,7 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
     mode_val = str(mm.get("mode") or "cascade").strip().lower()
     mm["mode"] = "native" if mode_val == "native" else "cascade"
     mm_defaults = {"image_lifetime_rounds": -1,
-                   "crop_image_lifetime_rounds": 2,
+                   "crop_image_lifetime_rounds": 8,
                    "pressure_keep_recent_images": 2}
     for key, fallback in mm_defaults.items():
         try:

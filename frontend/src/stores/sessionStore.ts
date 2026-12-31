@@ -27,6 +27,7 @@ interface SessionState {
   deleteConversation: (id: string) => Promise<void>
   sendMessage: (text: string) => Promise<void>
   interrupt: () => Promise<void>
+  goHome: () => void
   answerQuestion: (requestId: string, answer: string) => Promise<void>
   runCommand: (command: string, argument?: string) => Promise<any>
   runSlashCommand: (text: string) => Promise<boolean>
@@ -275,26 +276,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!value) return
 
     let id = get().currentId
-    // 标题取「最新一次用户输入的文字部分」：剔除附件绝对路径（上传时前端会把它拼在末尾）
-    const textual = value
-      .split(/\r?\n/)
-      .map((line) =>
-        line
-          .split(/\s+/)
-          .filter((tok) => !/^(?:[A-Za-z]:[\\/]|\/|~[\\/])\S*$/.test(tok))
-          .join(' '),
-      )
-      .filter((line) => line.trim())
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-    // 纯附件路径输入（没有文字）不截断：截断会停在中间目录、丢掉文件名
-    const title = textual
-      ? textual.slice(0, 30)
-      : value.replace(/\s+/g, ' ').trim()
     if (!id) {
       // 未选择会话时自动新建（与 DeepSeek / WorkBuddy 一致：默认可直接输入）
-      id = await get().createConversation(title)
+      id = await get().createConversation()
     }
     if (!id) return
 
@@ -305,20 +289,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       ],
     })
 
-    // 会话标题始终跟随「最新一次用户输入」，不再固定为第一次对话
-    try {
-      const current = get().conversations.find((item) => item.id === id)
-      if (!current || String(current.title || '') !== title) {
-        await Rest.renameConversation(id, title)
-        await get().refreshConversations()
-      }
-    } catch {
-      /* 重命名失败不影响发送 */
-    }
-
     try {
       await Rest.sendMessage(id, value)
       get().socket?.refresh()
+      // 首条消息后后端会用 LLM 总结生成会话标题（参考 DeepSeek 的做法）：
+      // 刷新列表，让侧边栏与顶栏同步到总结标题
+      await get().refreshConversations()
     } catch (error: any) {
       set({
         turns: applyEvent([...get().turns], {
@@ -352,6 +328,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     } catch {
       /* 忽略 */
     }
+  },
+
+  goHome: () => {
+    // 回到首页（欢迎页）：断开当前会话连接并清空展示状态，不删除会话记录
+    get().socket?.close()
+    set({
+      currentId: null,
+      messages: [],
+      turns: [],
+      todos: [],
+      artifacts: [],
+      progress: null,
+      status: 'idle',
+      running: false,
+      commandBusy: null,
+      socket: null,
+    })
   },
 
   runCommand: async (command: string, argument = '') => {

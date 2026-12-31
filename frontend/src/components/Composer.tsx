@@ -1,6 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowUp, FileText, Loader2, Paperclip, Square, Video, X } from 'lucide-react'
 import { Rest } from '../api/client'
+import {
+  getRecorderSnapshot,
+  setRecordingCompletedHandler,
+  startScreenRecording,
+  stopScreenRecording,
+  subscribeRecorder,
+} from '../lib/screenRecorder'
 
 interface Props {
   running: boolean
@@ -71,109 +78,21 @@ export default function Composer({
   const [hintIndex, setHintIndex] = useState(0)
   const [hintDismissed, setHintDismissed] = useState(false)
   const hintPopRef = useRef<HTMLDivElement>(null)
-  // 录屏状态（getDisplayMedia + MediaRecorder；支持录屏任何 Windows 窗口/整屏）
-  const [recording, setRecording] = useState(false)
-  const [recSeconds, setRecSeconds] = useState(0)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const recStreamRef = useRef<MediaStream | null>(null)
-  const recTimerRef = useRef<number | null>(null)
+  // 录屏状态提升到模块级单例（../lib/screenRecorder）：
+  // 新建/切换会话或回到欢迎页时输入框会卸载重建，若状态留在组件里，
+  // 「停止录屏」按钮就会随卸载丢失，而 MediaRecorder 仍在后台继续录制。
+  const rec = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot)
+  const recording = rec.recording
+  const recSeconds = rec.seconds
 
-  const stopRecTimer = () => {
-    if (recTimerRef.current) {
-      window.clearInterval(recTimerRef.current)
-      recTimerRef.current = null
-    }
-  }
-
-  const startRecording = async () => {
-    try {
-      const md = navigator.mediaDevices as any
-      if (!md?.getDisplayMedia) {
-        window.alert('当前浏览器不支持屏幕录制（getDisplayMedia 不可用）。请使用 http://127.0.0.1 或 localhost 访问，并使用 Chrome/Edge。')
-        return
-      }
-      // systemAudio: 'include' 确保 Chrome 在选择器里提供「带系统音频分享」选项
-      // （Chrome 默认值目前已是 include，显式声明避免将来默认值变化导致选项消失）。
-      // 注意：该复选框是否默认勾选由 Chrome 原生选择器决定，网页无权控制。
-      const display: MediaStream = await md.getDisplayMedia({
-        video: { cursor: 'always' },
-        audio: true,
-        systemAudio: 'include',
-      } as any)
-      let stream: MediaStream = display
-      // 人声优先走麦克风（系统音频支持因浏览器而异），合并到同一录制流
-      try {
-        const mic: MediaStream = await md.getUserMedia({ audio: true })
-        const tracks = [...display.getVideoTracks(), ...mic.getAudioTracks()]
-        if (display.getAudioTracks().length > 0) {
-          // 已有系统音频时不重复混音，避免回声
-        }
-        stream = new MediaStream(tracks.length > 0 ? tracks : display.getTracks())
-      } catch {
-        stream = display
-      }
-      const candidates = [
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm',
-        'video/mp4',
-      ]
-      const mime = candidates.find((m) => (window as any).MediaRecorder?.isTypeSupported?.(m)) || ''
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
-      const chunks: Blob[] = []
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) chunks.push(e.data)
-      }
-      recorder.onstop = async () => {
-        stopRecTimer()
-        setRecording(false)
-        setRecSeconds(0)
-        try {
-          const type = recorder.mimeType || 'video/webm'
-          const blob = new Blob(chunks, { type })
-          const ext = type.includes('mp4') ? 'mp4' : 'webm'
-          const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
-          const file = new File([blob], `screenrecord_${stamp}.${ext}`, { type })
-          await uploadFiles([file])
-        } catch (err: any) {
-          window.alert(`录屏上传失败：${err?.message || err}`)
-        } finally {
-          try {
-            stream.getTracks().forEach((t) => t.stop())
-          } catch {
-            /* ignore */
-          }
-          recorderRef.current = null
-          recStreamRef.current = null
-        }
-      }
-      recorderRef.current = recorder
-      recStreamRef.current = stream
-      recorder.start(1000)
-      setRecording(true)
-      setRecSeconds(0)
-      stopRecTimer()
-      recTimerRef.current = window.setInterval(() => setRecSeconds((s) => s + 1), 1000)
-      // 用户在浏览器提示条上点"停止共享"时同步结束录制
-      display.getVideoTracks().forEach((track) => {
-        track.onended = () => {
-          if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-            recorderRef.current.stop()
-          }
-        }
-      })
-    } catch (err: any) {
-      if (err?.name === 'NotAllowedError') return
-      window.alert(`无法开始录屏：${err?.message || err}`)
-    }
-  }
-
-  const stopRecording = () => {
-    const recorder = recorderRef.current
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop()
-    }
-  }
+  // 登记上传回调：录制结束后文件优先交给当前挂载的输入框上传，未挂载则暂存待补传
+  useEffect(() => {
+    setRecordingCompletedHandler((files) => {
+      void uploadFiles(files)
+    })
+    return () => setRecordingCompletedHandler(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   /** 上传拖入/粘贴的文件，成功后以附件卡片展示（不再把原始路径塞进输入框）。 */
   const uploadFiles = async (files: FileList | File[] | null) => {
@@ -475,7 +394,7 @@ export default function Composer({
               <button
                 className="icon-btn rec-stop-btn"
                 title="停止录屏"
-                onClick={stopRecording}
+                onClick={stopScreenRecording}
               >
                 <Square size={12} fill="currentColor" />
                 <span className="rec-stop-text">停止录屏</span>
@@ -484,7 +403,7 @@ export default function Composer({
               <button
                 className="icon-btn attach-btn"
                 title="录制屏幕（可选整个屏幕/窗口，可带人声）"
-                onClick={() => void startRecording()}
+                onClick={() => void startScreenRecording()}
               >
                 <Video size={16} />
               </button>
@@ -496,7 +415,6 @@ export default function Composer({
                 {uploadingLabel === '正在生成中' ? '' : `：${uploading}`}
               </span>
             )}
-            {hero && <span className="composer-tip">Enter 发送 / Shift+Enter 换行</span>}
             {running ? (
               <button className="icon-btn stop-btn" title="停止生成" onClick={onInterrupt}>
                 <Square size={14} fill="currentColor" />
@@ -514,7 +432,9 @@ export default function Composer({
             </div>
           </div>
         </div>
-        <div className="composer-hint">内容由 AI 生成，请仔细甄别</div>
+        <div className="composer-hint">
+          {hero ? 'Enter 发送 / Shift+Enter 换行 · 内容由 AI 生成，请仔细甄别' : '内容由 AI 生成，请仔细甄别'}
+        </div>
       </div>
     </div>
   )

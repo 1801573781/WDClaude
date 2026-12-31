@@ -10,6 +10,7 @@ interface Props {
   width: number
   username?: string
   onSelect: (id: string) => void
+  onHome?: () => void
   onCreate: () => void
   onDelete: (id: string) => void
   onCollapse: () => void
@@ -31,6 +32,7 @@ export default function SessionList({
   width,
   username = 'adm',
   onSelect,
+  onHome,
   onCreate,
   onDelete,
   onCollapse,
@@ -55,8 +57,10 @@ export default function SessionList({
   return (
     <aside className="sidebar" style={{ width }} data-pane="sidebar">
       <div className="sidebar-brand">
-        <img className="brand-dot" src="/logo.png" alt="WDClaude" />
-        <span className="brand-title">WDClaude</span>
+        <button className="brand-home" title="回到首页" onClick={() => onHome?.()}>
+          <img className="brand-dot" src="/logo.png" alt="WDClaude" />
+          <span className="brand-title">WDClaude</span>
+        </button>
         <button className="ghost sidebar-toggle" title="收起侧边栏" onClick={onCollapse}>
           <PanelLeftClose size={15} />
         </button>
@@ -76,7 +80,8 @@ export default function SessionList({
           </div>
         )}
         {conversations.map((item) => {
-          const timeText = formatSessionTime(item.updated_at || item.created_at)
+          // 会话时间取「最早一条消息的时间」（而非最后更新时间），与标题取材一致
+          const timeText = formatSessionTime(item.started_at || item.created_at || item.updated_at)
           const [datePart, clockPart = ''] = timeText.split(' ')
           return (
             <div

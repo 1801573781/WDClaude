@@ -59,11 +59,11 @@ def _shorten_paths(token: str) -> str:
 
 
 def derive_title(messages: Optional[List[Dict[str, Any]]], limit: int = 30) -> str:
-    """从消息列表推导会话标题：取最新一条用户输入（空白折叠后截断）。
+    """从消息列表推导会话标题：取最早一条用户输入（空白折叠后截断）。
 
-    跳过 AskUserQuestion 的 answer 消息（type=answer），它只是选项回复，不代表新提问；
-    也跳过「只有附件路径、没有文字」的输入（上传视频/图片时前端会拼上文件路径），
-    这类消息向前找上一条真正带文字的输入。
+    跳过 AskUserQuestion 的 answer 消息（type=answer）、斜杠命令记录（type=command），
+    以及「只有附件路径、没有文字」的输入（上传视频/图片时前端会拼上文件路径），
+    向后找第一条真正带文字的输入。该标题是 LLM 总结失败时的兜底文案。
     """
 
     full = derive_full_title(messages)
@@ -71,8 +71,9 @@ def derive_title(messages: Optional[List[Dict[str, Any]]], limit: int = 30) -> s
         return ""
     tokens = [tok for tok in full.split() if tok]
     if tokens and all(_PATH_TOKEN_RE.match(tok) for tok in tokens):
-        # 纯附件路径输入：不截断，否则会停在中间目录、丢掉文件名
-        return full
+        # 纯附件路径输入：标题只留文件名（整条路径又长又没信息量），
+        # 完整路径仍保留在 full_title 的悬停提示里
+        return (_shorten_paths(full) or full)[:limit]
     if full.startswith("/"):
         # 斜杠命令：原样展示，不把 "/mem" 当路径截成 "mem"
         return full[:limit]
@@ -83,9 +84,9 @@ def derive_title(messages: Optional[List[Dict[str, Any]]], limit: int = 30) -> s
 
 
 def derive_full_title(messages: Optional[List[Dict[str, Any]]]) -> str:
-    """最新一条用户输入的完整信息（不截断，供悬停 tooltip 显示）。"""
+    """最早一条用户输入的完整信息（不截断，供悬停 tooltip 显示）。"""
 
-    for message in reversed(messages or []):
+    for message in messages or []:
         if not isinstance(message, dict):
             continue
         # 跳过提问选项回复与斜杠命令记录（命令不是会话主题，不参与标题推导）
@@ -108,6 +109,36 @@ def derive_full_title(messages: Optional[List[Dict[str, Any]]]) -> str:
             if collapsed:
                 return collapsed
     return ""
+
+
+def is_attachment_path_title(title: str) -> bool:
+    """标题是否只是一个附件绝对路径（没有任何文字）。
+
+    历史版本让标题跟随「最新一条输入」，纯附件（录屏/图片）消息会把整条路径写进
+    标题；这类标题对人没有信息量，读取时按「最早一条用户输入」重新推导。
+    """
+
+    tokens = [tok for tok in str(title or "").split() if tok]
+    return bool(tokens) and all(_PATH_TOKEN_RE.match(tok) for tok in tokens)
+
+
+def needs_derived_title(title: str) -> bool:
+    """标题是否缺失/默认/只是附件路径（需要按最早一条用户输入推导兜底标题）。"""
+
+    text = str(title or "").strip()
+    return not text or text == "新会话" or is_attachment_path_title(text)
+
+
+def needs_summary_title(source: str) -> bool:
+    """标题是否还需要让大模型总结一次。
+
+    标题只有在两种情况下视为已定稿，不再让 LLM 改动：
+    - source="llm"：已由大模型总结生成；
+    - source="user"：用户手动重命名。
+    历史数据没有 source 标记（标题是旧版本直接把原文抄过来的），需要重新总结。
+    """
+
+    return str(source or "").strip().lower() not in ("llm", "user")
 
 
 def _new_id() -> str:
@@ -142,6 +173,18 @@ def clean_artifacts(items: Optional[List[Dict[str, Any]]]) -> Optional[List[Dict
     return result
 
 
+def earliest_message_time(messages: Optional[List[Dict[str, Any]]]) -> str:
+    """会话最早一条消息的时间戳（没有消息时返回空串）。"""
+
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        ts = str(message.get("ts") or "").strip()
+        if ts:
+            return ts
+    return ""
+
+
 @dataclass
 class ConversationMeta:
     """会话元数据（不含消息体）。"""
@@ -154,6 +197,7 @@ class ConversationMeta:
     project_root: str = ""
     engine_sessions: List[str] = field(default_factory=list)
     full_title: str = ""
+    started_at: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -161,6 +205,7 @@ class ConversationMeta:
             "title": self.title,
             "full_title": self.full_title or self.title,
             "created_at": self.created_at,
+            "started_at": self.started_at or self.created_at,
             "updated_at": self.updated_at,
             "message_count": self.message_count,
             "project_root": self.project_root,
@@ -177,6 +222,7 @@ class ConversationMeta:
             message_count=int(data.get("message_count") or 0),
             project_root=str(data.get("project_root") or ""),
             engine_sessions=list(data.get("engine_sessions") or []),
+            started_at=str(data.get("started_at") or ""),
         )
 
 
@@ -237,12 +283,18 @@ class ConversationStore:
             cleaned = clean_artifacts(data.get("artifacts"))
             if cleaned is not None:
                 data["artifacts"] = cleaned
-            # 标题统一按「最新一条用户输入」推导，历史会话刷新后也能看到新标题
-            derived = derive_title(data.get("messages"))
-            if derived:
-                data["title"] = derived
-                full = derive_full_title(data.get("messages"))
-                data["full_title"] = full or derived
+            # 标题只在缺失/默认态/附件路径时回退为「最早一条用户输入」派生的兜底标题；
+            # 已有标题（LLM 总结生成 / 用户重命名）一律保留，不再被新的输入覆盖
+            if needs_derived_title(data.get("title")):
+                derived = derive_title(data.get("messages"))
+                if derived:
+                    data["title"] = derived
+                    full = derive_full_title(data.get("messages"))
+                    data["full_title"] = full or derived
+            # 会话开始时间＝最早一条消息的时间（列表展示用；没有消息时退回创建时间）
+            data["started_at"] = earliest_message_time(data.get("messages")) or str(
+                data.get("created_at") or ""
+            )
             return data
 
     def list(self) -> List[Dict[str, Any]]:
@@ -261,11 +313,15 @@ class ConversationStore:
                 meta = ConversationMeta.from_dict(data)
                 if not meta.id:
                     continue
-                # 标题统一按「最新一条用户输入」推导（与 get() 一致，刷新后旧会话也能更新）
-                derived = derive_title(data.get("messages"))
-                if derived:
-                    meta.title = derived
-                    meta.full_title = derive_full_title(data.get("messages")) or derived
+                # 缺失标题/只是附件路径时回退到「最早一条用户输入」的派生标题；
+                # 已有标题（LLM 总结 / 用户重命名）保留，不随新输入改动
+                if needs_derived_title(meta.title):
+                    derived = derive_title(data.get("messages"))
+                    if derived:
+                        meta.title = derived
+                        meta.full_title = derive_full_title(data.get("messages")) or derived
+                # 会话开始时间＝最早一条消息的时间（没有消息时退回创建时间）
+                meta.started_at = earliest_message_time(data.get("messages")) or meta.created_at
                 # 过滤未产生任何消息的默认空会话（历史遗留 / 误触“新建对话”堆积）
                 if meta.message_count <= 0 and meta.title in ("", "新会话"):
                     continue
@@ -287,6 +343,41 @@ class ConversationStore:
             if data is None:
                 return None
             data["title"] = str(title or "新会话")
+            data["full_title"] = data["title"]
+            data["title_source"] = "user"
+            data["updated_at"] = _now_iso()
+            self._write(data)
+            return data
+
+    def stored_title(self, conversation_id: str) -> str:
+        """读取磁盘上保存的标题原值（不做派生兜底），供判定是否需要生成标题。"""
+
+        with _LOCK:
+            data = self._read(conversation_id)
+            return str((data or {}).get("title") or "").strip()
+
+    def title_source(self, conversation_id: str) -> str:
+        """标题来源：llm（大模型总结）/ user（用户重命名）/ 空（历史原文抄录）。"""
+
+        with _LOCK:
+            data = self._read(conversation_id) or {}
+            return str(data.get("title_source") or "").strip()
+
+    def set_title(
+        self, conversation_id: str, title: str, full_title: str = ""
+    ) -> Optional[Dict[str, Any]]:
+        """写入生成/总结得到的会话标题（full_title 为完整原文，供悬停提示）。"""
+
+        text = str(title or "").strip()
+        if not text:
+            return None
+        with _LOCK:
+            data = self._read(conversation_id)
+            if data is None:
+                return None
+            data["title"] = text
+            data["full_title"] = str(full_title or text).strip() or text
+            data["title_source"] = "llm"
             data["updated_at"] = _now_iso()
             self._write(data)
             return data
@@ -304,11 +395,13 @@ class ConversationStore:
             messages.append(message)
             data["message_count"] = len(messages)
             data["updated_at"] = _now_iso()
-            # 标题始终跟随最新一条用户输入（不依赖前端额外调用改名接口）
+            # 仅在标题缺失/默认态时回退为「最早一条用户输入」的派生标题；
+            # 已有标题（LLM 总结生成 / 用户重命名）不再被新的用户输入覆盖
             if (
                 isinstance(message, dict)
                 and message.get("role") == "user"
                 and message.get("type") not in ("answer", "command")
+                and needs_derived_title(data.get("title"))
             ):
                 derived = derive_title(messages)
                 if derived:

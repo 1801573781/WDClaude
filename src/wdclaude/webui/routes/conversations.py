@@ -113,6 +113,23 @@ async def send_message(conversation_id: str, request: Request) -> Any:
     if entry is None:
         return error("NOT_FOUND", "会话不存在", status=404)
 
+    # 标题是否还需要大模型总结：只有「已由大模型总结」（llm）或「用户重命名」（user）
+    # 视为定稿；历史数据没有来源标记（标题是原文抄录）会在这里补做一次总结
+    from ..storage.conversation_store import needs_summary_title
+
+    record = await run_sync(_sessions().store.get, conversation_id)
+    source = await run_sync(_sessions().store.title_source, conversation_id)
+    need_title = needs_summary_title(source)
+    # 总结的取材：始终取「最早一条用户输入」，而不是当前这条
+    earliest_input = ""
+    if need_title:
+        try:
+            from ..storage.conversation_store import derive_full_title
+
+            earliest_input = derive_full_title((record or {}).get("messages"))
+        except Exception:  # noqa: BLE001
+            earliest_input = ""
+
     # 记录用户消息到对话记录
     await run_sync(
         _sessions().store.append_message,
@@ -133,6 +150,26 @@ async def send_message(conversation_id: str, request: Request) -> Any:
 
     if not result.get("ok"):
         return error(str(result.get("code") or "BUSY"), str(result.get("message") or ""), status=409)
+
+    # 用 LLM 对「最早一条用户输入」做总结，生成会话标题（参考 DeepSeek 的做法：
+    # 简短主题词，而不是把原对话抄进标题）；失败时保留 append_message 写入的派生
+    # 兜底标题，下次发消息时会再次尝试总结
+    if need_title:
+        title_source = earliest_input or message
+        # 纯附件路径输入没有可总结的文字：跳过 LLM，保留派生兜底标题（文件名）
+        text_input = _title_source_text(title_source)
+        summarized = ""
+        if text_input:
+            summarized = await run_sync(_summarize_conversation_title, title_source)
+        if summarized:
+            # 悬停原文：去掉附件路径，纯路径输入没有可读信息，改用总结出的标题
+            await run_sync(
+                _sessions().store.set_title,
+                conversation_id,
+                summarized,
+                text_input or summarized,
+            )
+
     return JSONResponse(status_code=202, content={"ok": True, "data": result})
 
 
@@ -351,6 +388,75 @@ def _write_export(record: Dict[str, Any], fmt: str) -> str:
         lines.append("")
     file_path.write_text("\n".join(lines), encoding="utf-8")
     return str(file_path).replace("\\", "/")
+
+
+def _summarize_conversation_title(user_input: str) -> str:
+    """调用 LLM 把用户的第一条需求总结为简短的会话标题（DeepSeek 风格）。
+
+    返回空字符串表示未生成（调用方保留「原文截断」的兜底标题）。
+    """
+
+    text = str(user_input or "").strip()
+    if not text or text.startswith("/"):
+        return ""
+    try:
+        from ..storage.conversation_store import _strip_path_tokens
+
+        content = _strip_path_tokens(text) or text
+    except Exception:  # noqa: BLE001
+        content = text
+    prompt = (
+        "请根据下面这段用户需求，生成一个简短的会话标题。\n"
+        "要求：\n"
+        "1. 概括需求的核心主题，不要照抄原文\n"
+        "2. 长度 6~14 个字，中文为主，可混英文单词\n"
+        "3. 不要标点、不要引号，只输出标题本身\n"
+        "4. 不要解释，不要输出多余内容\n\n"
+        "用户需求：\n"
+        f"{content[:2000]}"
+    )
+    try:
+        from ...query.chat_llm import simple_chat
+
+        # 标题只需要几十个字：强制关闭思考（否则思考模型会把 max_tokens 耗在思考上）
+        raw = simple_chat(
+            prompt,
+            temperature=0.2,
+            max_tokens=128,
+            timeout=60,
+            extra_body_override={"thinking": {"type": "disabled"}},
+        )
+    except Exception:  # noqa: BLE001
+        return ""
+    return _clean_generated_title(raw)
+
+
+def _title_source_text(message: str) -> str:
+    """标题悬停原文：去掉附件路径 token；纯路径输入返回空串（交由调用方兜底）。"""
+
+    try:
+        from ..storage.conversation_store import _strip_path_tokens
+    except Exception:  # noqa: BLE001
+        return str(message or "").strip()
+    return _strip_path_tokens(str(message or ""))
+
+
+def _clean_generated_title(raw: str) -> str:
+    """清洗 LLM 输出的标题：取首行、去引号/前缀/句读，限长 30 字。"""
+
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    for line in text.splitlines():
+        if line.strip():
+            text = line.strip()
+            break
+    text = text.strip('"\'“”‘’「」《》()（）【】').strip()
+    for prefix in ("会话标题：", "会话标题:", "标题：", "标题:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+    text = text.strip('。.，,；;：:')
+    return text[:30]
 
 
 def _now_iso() -> str:

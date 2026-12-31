@@ -12,6 +12,23 @@ model_chat:
   context_window_tokens: 256000  # 模型上下文窗口（输入+输出总上限），用于上下文压力/图像降级判断
   temperature: 0.3           # 创造性程度
 
+# 上下文压缩配置（Session 内压缩：早期消息摘要 + 历史工具结果截断）
+# 两道防超窗防线里这道管文本，multimodal 图像降级管图片；顺序固定：先压缩、后降级
+context_compression:
+  enabled: true
+  max_context_length: 256000     # 与 model_chat.context_window_tokens 一致
+  compress_threshold: 0.85       # 达到 85% 触发压缩（早于图像降级的 90%）
+  warning_threshold: 0.70
+  target_ratio: 0.40
+  keep_recent_turns: 3
+  recovery_turns: 3
+  summary_max_tokens: 2048
+  summary_temperature: 0.1
+  summary_timeout: 120
+  tool_result_truncate_lines: 20
+  file_view_large_threshold: 50
+  fallback_token_estimation: true
+
 # 工具解析配置（独立于模型，与具体模型解耦）
 tool_parse:
   from_reasoning: False      # 是否在 content 未解析到工具时，从 reasoning_content 宽松匹配工具标签
@@ -109,7 +126,7 @@ media:
 multimodal:
   mode: cascade                    # cascade(A+B级联) | native(主模型直接看图)
   image_lifetime_rounds: -1        # 用户上传原图策略性降级轮数，-1 永不
-  crop_image_lifetime_rounds: 2    # view_image 裁剪/定位图寿命（轮数），-1 永不
+  crop_image_lifetime_rounds: 8    # view_image 裁剪/定位图寿命（轮数）；2→8：少改写历史、少断缓存前缀；-1 永不
   image_evict_on_context_pressure: true   # 生存性降级（不受 -1 豁免）
   pressure_keep_recent_images: 2   # 压力降级时保留的最近活跃图数
   image_cache_aware: false         # 缓存感知保留（预留）

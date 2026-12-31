@@ -49,7 +49,11 @@ def _estimate_messages_tokens(messages: List[Dict]) -> int:
         elif isinstance(content, list):
             for part in content:
                 if isinstance(part, dict):
-                    total += _estimate_tokens(str(part.get("text", "")))
+                    # 图像段按固定额度估算（与 query_loop 的压力估算保持一致）
+                    if part.get("type") in ("image_url", "input_image"):
+                        total += 1100
+                    else:
+                        total += _estimate_tokens(str(part.get("text", "")))
         # role 标签的固定开销
         total += 4
     return total
@@ -84,6 +88,9 @@ class ContextCompressor:
         self._recovery_counter = 0  # 恢复期计数
         self._llm_chat_fn = None
         self._last_compression_stats: Optional[Dict] = None
+        # 最近一次压缩的新旧消息下标映射：index_map[新下标] = 旧下标，-1 = 新生成的摘要消息。
+        # 压缩重排了消息列表，图像生命周期的 msg_index 锚点必须据此重排，否则降级会替换错位置。
+        self._last_index_map: List[int] = []
 
         # 从 config/context_compression.yaml 或全局配置加载
         self._compress_config = self._load_compress_config(config)
@@ -182,6 +189,8 @@ class ContextCompressor:
         # 恢复期处理
         recovery_turns = int(getattr(self._compress_config, "recovery_turns", 3))
         if self._recovery_counter > 0:
+            # 恢复期按轮递减（此前从不递减，会永久停在「只做轻量压缩」）
+            self._recovery_counter -= 1
             if ratio < 0.95:
                 # 恢复期内 < 95%：尝试轻量压缩
                 logger.info(f"恢复期内（剩余 {self._recovery_counter} 轮），尝试轻量压缩")
@@ -283,15 +292,26 @@ class ContextCompressor:
 
         if summary_idx is not None:
             # 替换旧摘要区，删除被压缩的轮次
-            kept_scrollable = scrollable[summary_idx + 1:]
+            kept_start = summary_idx + 1
+            kept_scrollable = scrollable[kept_start:]
             # 但需要保留最近 keep_count 条
             if len(kept_scrollable) > keep_count:
                 kept_scrollable = kept_scrollable[-keep_count:]
+                kept_start = len(scrollable) - keep_count
         else:
             # 创建新摘要区
-            kept_scrollable = scrollable[compress_end:]
+            kept_start = compress_end
+            kept_scrollable = scrollable[kept_start:]
 
         new_messages = fixed_messages + [summary_msg] + kept_scrollable
+
+        # 新旧下标映射（供图像生命周期重排锚点）：
+        # 固定区原样保留（0..initial_msg_count-1）→ 摘要消息（-1）→ 保留下来的滚动区
+        index_map = list(range(initial_msg_count))
+        index_map.append(-1)  # 新生成的摘要消息，无旧下标
+        index_map.extend(range(initial_msg_count + kept_start,
+                               initial_msg_count + len(scrollable)))
+        self._last_index_map = index_map
 
         # 截断历史工具结果
         new_messages = self._truncate_tool_results(new_messages, initial_msg_count)
@@ -331,6 +351,8 @@ class ContextCompressor:
         """
         new_messages = self._truncate_tool_results(api_messages, initial_msg_count)
         new_tokens = _estimate_messages_tokens(new_messages)
+        # 轻量压缩只截断文本、不重排消息列表 → 图像锚点无需重排
+        self._last_index_map = []
 
         if new_tokens >= current_tokens:
             # 没有减少，说明没有可截断的工具结果

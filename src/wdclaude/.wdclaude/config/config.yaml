@@ -1,0 +1,209 @@
+# WDClaude 全局配置文件（v0.2.0 Phase 2 新形态，设计文档 7.2）
+# 修改后重启生效
+# base_path 段已删除：路径由 PathResolver 动态计算（Agent 模式下 B=cwd）
+
+# model api_key 配置文件，换到model_key.yaml
+
+# 模型交互基本参数
+model_chat:
+  initial_max_tokens: 90000  # 单次请求 token 上限，初始化值（如果与 LLM 交互失败，重试的时候，还会增加这个值）
+  max_retries: 3             # 与 LLM 交互，如果失败，重试次数
+  max_tokens_limit: 640000   # 单次请求 token 上限，最终值（不会比这个更高的）
+  context_window_tokens: 256000  # 模型上下文窗口（输入+输出总上限），用于上下文压力/图像降级判断
+  temperature: 0.3           # 创造性程度
+
+# 上下文压缩配置（Session 内压缩：早期消息摘要 + 历史工具结果截断）
+# 两道防超窗防线里这道管文本，multimodal 图像降级管图片；顺序固定：先压缩、后降级
+context_compression:
+  enabled: true
+  max_context_length: 256000     # 与 model_chat.context_window_tokens 一致
+  compress_threshold: 0.85       # 达到 85% 触发压缩（早于图像降级的 90%）
+  warning_threshold: 0.70
+  target_ratio: 0.40
+  keep_recent_turns: 3
+  recovery_turns: 3
+  summary_max_tokens: 2048
+  summary_temperature: 0.1
+  summary_timeout: 120
+  tool_result_truncate_lines: 20
+  file_view_large_threshold: 50
+  fallback_token_estimation: true
+
+# 工具解析配置（独立于模型，与具体模型解耦）
+tool_parse:
+  from_reasoning: False      # 是否在 content 未解析到工具时，从 reasoning_content 宽松匹配工具标签
+
+# 记忆系统存储配置
+memory:
+  backend: "memory_ex"                                # 记忆后端: memory_ex / none（新用户默认开启，决策 10.2-4）
+
+# 场景识别配置（设计文档 8.2）
+scenario:
+  self_mode_markers: ["pyproject.toml"]   # Self 模式标记文件（cwd 向上 3 级内命中且包名=wdclaude 即 SELF）
+
+# 项目基本目录结构
+# [Phase 2 删除] base_path 段整体删除——路径全部由 PathResolver 动态计算（设计文档 7.2）
+# project_root / spec_root / skill_root / code_output_root → B 锚点
+# logs_root / backups_root → A2（~/.wdclaude）
+
+# 命令行界面配置
+cli:
+  theme: "monokai"        # rich 主题风格
+  typewriter_delay: 0.005 # 打字机效果延迟（秒），0 为关闭
+  max_turns: 500           # 工具调用最大轮次
+  show_thinking: False    # 是否显示 <thinking> 内容
+
+# 斜杠命令系统配置
+command:
+  cmd_dir: ".wdclaude/commands"    # 命令目录名（相对于项目根目录）
+  auto_scan: true         # 启动时自动扫描
+  profile: "core"         # 工作流模式：core 或 expanded
+
+# API 兼容性约束
+api_constraints:
+  system_role_only_at_start:
+    providers: ["minimax"]  # 哪些 provider 限制 system 角色只能出现在消息列表首位
+
+# log配置
+log:
+  format: "html"   # 可选 "md" 或 "html"
+
+# 优雅退出配置（ShutdownCoordinator）
+shutdown:
+  confirm_on_ctrl_c: true          # Ctrl+C 退出是否二次确认（回车取消 / y 或再按 Ctrl+C 确认）
+  save_session_html_on_exit: true  # 退出时自动保存屏幕输出为 HTML 到 logs 目录
+  kill_a2a_on_exit: "never"        # A2A 服务子进程处置: never(保留,默认,服务可复用) / always(终止) / ask(询问)
+  cleanup_timeout_seconds: 10.0    # 退出清理链总超时（秒），超时放弃剩余清理直接退出
+
+# 互联网搜索工具配置（参数类；密钥与端点在 model_key.yaml 的 web_search 段，
+# 新形态见 spec/web_search_refactor_spec.md 第 4 章）
+web_search:
+  enabled: true              # 功能总开关（true=启用联网搜索）
+  trigger_mode: private      # 触发模式: auto=LLM自主 / explicit=仅用户明确要求 / private=自主但query仅限通用词汇
+  sensitive_words: []        # 受保护词汇（query/URL 命中即拒绝），如 ["某内部项目名"]
+  max_results: 5             # 默认返回条数（映射 API count，钳制 1~50）
+  need_content: false        # 是否随搜索返回网页正文 content（默认关，深读走 web_fetch）
+  timeout: 10                # HTTP 超时（秒），search 与 fetch 共用
+  max_retries: 2             # 失败重试次数（指数退避）
+  cache_ttl: 3600            # 缓存有效期（秒），0 禁用；search 与 fetch 独立缓存
+  token_budget: 4000         # 单次搜索结果注入 token 预算（约 10000 字符，按 2.5 字符/token 折算）
+  fetch_token_budget: 8000   # 单次抓取内容注入 token 预算（约 20000 字符，超出时保留首尾、省略中段）
+  min_interval: 2.0          # 两次真实请求（search/fetch 合计）最小间隔（秒）
+  max_calls_per_session: 10  # 会话级调用上限（search 与 fetch 分别计数），0 = 不限
+  fetch_fail_ttl: 600        # 抓取失败负面缓存有效期（秒）：同一 URL 短期不再重复烧配额，0 禁用
+  domain_fail_threshold: 3   # 同一域名连续抓取失败达到该次数即熔断，0 禁用
+  domain_fail_cooldown: 600  # 域名熔断冷却时长（秒），到期自动解封
+
+# 视觉/多模态配置（spec/multimodal_spec.md 10.1）
+vision:
+  enabled: true                    # 总开关；false 时 media_input 引用不触发视觉提取，按 operation_target 处理
+  max_images_per_request: 50        # 单次输入图像数上限，超出 fail-fast 终止会话（提示分批提供）
+  max_long_edge_px: 2000           # 预处理最长边压缩上限（LANCZOS）
+  detail: high                     # OpenAI 兼容接口透传参数: low / high / auto
+  zoom_min_edge: 1280              # 特写上采样最短边
+  view_image_max_zoom: 50           # 会话级特写次数上限（熔断）
+  view_image_token_budget: 50000   # 会话级视觉旁路 token 预算（熔断）
+  intent_classify_enabled: true    # L1 意图判断开关；false 回退旧行为（候选引用一律按需求文档预读）
+
+# 媒体 Handler 装配表（配置驱动，D10；importlib 动态加载，spec 10.1）
+media:
+  handlers:
+    image:
+      enabled: true
+      handler_class: "src.wdclaude.vision.handlers.image_handler.ImageHandler"
+      extensions: [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"]   # 扩展名归类清单，增删格式只改配置
+    # video:                       # 预留（Phase 4），本次不启用
+    #   enabled: false
+    #   handler_class: "src.wdclaude.vision.handlers.video_handler.VideoHandler"
+    #   extensions: [".mp4", ".mov", ".avi", ".mkv"]
+    # audio:                       # 预留（Phase 4），本次不启用
+    #   enabled: false
+    #   handler_class: "src.wdclaude.vision.handlers.audio_handler.AudioHandler"
+    #   extensions: [".mp3", ".wav", ".flac", ".m4a"]
+
+# 多模态注入模式（spec/multimodal_spec.md 第 5 章）
+# 切换只需改 mode 一行：视觉参数、图像生命周期、view_image 路由都会随之自洽
+multimodal:
+  mode: cascade                    # cascade(A+B级联) | native(主模型直接看图)
+  image_lifetime_rounds: -1        # 用户上传原图策略性降级轮数，-1 永不
+  crop_image_lifetime_rounds: 8    # view_image 裁剪/定位图寿命（轮数）；2→8：少改写历史、少断缓存前缀；-1 永不
+  image_evict_on_context_pressure: true   # 生存性降级（不受 -1 豁免）
+  pressure_keep_recent_images: 2   # 压力降级时保留的最近活跃图数
+  image_cache_aware: false         # 缓存感知保留（预留）
+
+# 生图 / 生视频工具参数（模型与密钥见 model_key.yaml 的 media_gen 段）
+media_gen:
+  timeout: 600                   # 单次 HTTP 请求超时（秒）
+  video_poll_interval: 5         # 视频任务轮询间隔（秒）
+  video_poll_max_attempts: 120   # 视频任务最大轮询次数（约 10 分钟）
+
+# 视频 + 语音多模态输入配置（spec/video_audio_spec.md 第 9 章）
+# ASR 的模型/密钥路由在 model_key.yaml 的 asr 段（代码不硬编码模型名）
+video:
+  enabled: true
+  extensions: [".mp4", ".mkv", ".webm", ".mov"]
+  audio_extensions: [".wav", ".mp3", ".m4a", ".flac", ".ogg"]
+  keep_source: true               # 不担心隐私：默认保留原视频与帧
+  max_store_mb: 2048              # 原视频+抽帧+WAV 落盘配额，超出按最旧清理
+  vad_merge_gap_ms: 1200          # VAD 静音切分阈值
+  max_segment_ms: 240000          # 单 ASR 分片上限（混元 5 分钟内留余量）
+  max_scan_frames: 160            # 单视频最多保留关键帧数
+  max_static_interval_ms: 2000    # 静态画面强制采样间隔（画面不变时也每 2s 留一帧）
+  hotwords:
+    enabled: true
+    max_count: 128
+  frames:
+    dedup_threshold: 0.98         # 感知哈希相似度阈值，超过视为同帧
+    scene_threshold: 0.35         # 场景切换阈值
+    change_bbox_min_area: 400     # 变化区域最小像素面积，过滤噪点
+  evidence:
+    window_before_ms: 1500        # 句子起点前扩窗口
+    window_after_ms: 1500         # 句子终点后扩窗口
+    min_frames: 3                 # 每句最少取 3 帧
+  inject:
+    max_frames_per_turn: 16       # 每轮注入帧数上限
+    frame_width: 1280
+    frame_height: 720
+    jpeg_quality: 80
+  # 视频分析中间文件目录（spec/video_analysis_spec.md 第 7 节）
+  analysis:
+    enabled: true
+    root: ""              # 空 = <workspace>/video_analysis
+    max_store_mb: 2048    # 中间文件总配额，超出按最旧任务清理
+    max_tasks_per_session: 50   # 单会话最多保留任务数，0 = 不限
+    write_readable: true  # 是否生成 evidence.md
+
+# 多模态注入模式（spec/multimodal_spec.md 第 5 章）
+multimodal:
+  mode: cascade                    # cascade(默认,A+B级联) | native(单一多模态,仅显式 opt-in)
+  image_lifetime_rounds: -1        # native 模式原图策略性降级轮数，-1 永不
+  crop_image_lifetime_rounds: 2    # view_image 裁剪/定位图寿命（轮数），-1 永不
+  image_evict_on_context_pressure: true   # 生存性降级（不受 -1 豁免）
+  pressure_keep_recent_images: 2   # 压力降级时保留的最近活跃图数
+  image_cache_aware: false         # 缓存感知保留（预留）
+
+# Computer Use（spec/computer_use_design.md，路线 B：自研 Windows UIA + 截屏辅助进程）
+# 默认关闭：enabled=false 时注册表为空，解析/分发/提示词与现有功能完全一致
+computer_use:
+  enabled: false                   # 功能总开关（默认关闭；开启后按能力等级授权）
+  helper_mode: ""                  # ""=真实辅助进程 / "stub"=替身后端（无桌面测试用）
+  helper_path: ""                  # 辅助进程入口脚本绝对路径（空=内置 helper/main.py）
+  helper_args: []                  # 辅助进程额外命令行参数
+  python_executable: ""            # 辅助进程解释器（空=当前 sys.executable）
+  request_timeout: 20.0            # 单次 IPC 请求超时（秒）
+  handshake_timeout: 30.0          # 握手超时（秒）
+  auto_restart: true               # 看门狗崩溃/超时后自动重启
+  max_level: "L1"                  # 能力等级上限: L0 观察者 / L1 操作者(默认) / L2 自动
+  grants_file: "computer_use/grants.json"   # 应用授权持久化文件（相对 B/.wdclaude）
+  audit_log: "log/computer_use/audit.jsonl"  # 审计日志（相对 B/.wdclaude）
+  audit_screenshots: false         # 审计是否落盘截图（默认关；开启标注 sensitive）
+  store_screenshots: false         # 调试开关：观察截图是否落盘到 log/computer_use
+  auto_confirm_destructive: false  # 破坏性动作是否免确认（默认关，不建议开启）
+  max_steps: 300                   # 单次任务步数上限（每个新 Query 重置）
+  max_actions_per_minute: 300      # 单位时间动作数上限
+  tree_max_depth: 6                # UIA 树深度上限
+  tree_max_nodes: 200              # UIA 树节点数上限
+  value_max_chars: 80              # 树摘要值域截断长度
+  screenshot_max_long_edge: 1280   # 截图最长边上限（物理像素）
+  keep_image_frames: 2             # 上下文中保留的最近截图帧数
+  deny_list: []                    # 追加到默认拒绝清单的关键词（如 ["keepass"]）

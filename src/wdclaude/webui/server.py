@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import socket
 import time
 from pathlib import Path
 from typing import Optional
@@ -42,6 +43,54 @@ from .storage import repo_root
 from .ws import events as ws_events
 
 __all__ = ["create_app", "run_web_server"]
+
+
+class PortInUseError(OSError):
+    """目标端口已被占用（启动前预检或绑定阶段发现）。"""
+
+
+def _describe_port_owner(port: int) -> str:
+    """尝试找出占用端口的进程，返回可读描述（失败返回空串）。"""
+
+    try:  # psutil 是可选依赖
+        import psutil  # type: ignore
+
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.laddr and conn.laddr.port == port and conn.status == "LISTEN":
+                pid = conn.pid
+                if not pid:
+                    continue
+                try:
+                    proc = psutil.Process(pid)
+                    return f"[PID {pid}] {proc.name()}"
+                except Exception:  # noqa: BLE001
+                    return f"[PID {pid}]"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _ensure_port_available(host: str, port: int) -> None:
+    """绑定前预检：端口被占用时立即抛出 PortInUseError（带修复建议）。
+
+    Windows 上 SO_REUSEADDR 语义与 Linux 不同，可被已监听套接字共享，
+    因此这里不设置 SO_REUSEADDR，直接尝试独占绑定以判断真实占用。
+    """
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind((host, port))
+    except OSError as exc:
+        owner = _describe_port_owner(port)
+        owner_txt = f"（占用进程：{owner}）" if owner else ""
+        raise PortInUseError(
+            f"端口 {port} 已被占用，无法在 {host}:{port} 启动 Web UI{owner_txt}。\n"
+            f"  处理方式：\n"
+            f"  1) 关闭已运行的 WDClaude Web 服务（或占用该端口的程序）后重试；\n"
+            f"  2) 或换一个端口启动：start_web.bat --port {port + 1}"
+        ) from exc
+    finally:
+        probe.close()
 
 
 def _frontend_dist() -> Optional[Path]:
@@ -223,6 +272,16 @@ def run_web_server(
     """启动 Web 服务（uvicorn）。"""
 
     import uvicorn
+
+    # 端口占用预检：放在最前面，避免先跑一遍 /init 再在 uvicorn 绑定阶段
+    # 抛出难以理解的 "[Errno 10048] ..." 报错。
+    try:
+        _ensure_port_available(host, port)
+    except PortInUseError as exc:
+        print("=" * 60)
+        print(f"[启动失败] {exc}")
+        print("=" * 60)
+        raise SystemExit(1)
 
     app = create_app(host=host, port=port, password=password)
 

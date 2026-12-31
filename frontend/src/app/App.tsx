@@ -49,66 +49,6 @@ function storeNumber(key: string, value: number): void {
   }
 }
 
-// 只把「纯 ASCII 路径」当附件路径 token：中文紧跟路径的整句（如 'D:/x.md，生成代码'）
-// 是用户真实提问，不能剔除，否则标题会被截成只剩几个中文字。
-const PATH_TOKEN_RE = /^(?:[A-Za-z]:[\\/]|\/|~[\\/])[\x21-\x7e]*$/
-
-function collapseSpaces(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
-}
-
-/**
- * 从当前会话的消息列表实时推导顶栏标题（与后端 derive_title 口径一致）。
- *
- * 规则（按最新用户消息倒序匹配，命中即返回）：
- * - 斜杠命令（如 /mem show）：原样显示，不能把 "/mem" 当绝对路径 token 剔除只剩 "show"；
- * - 普通输入（含附件路径）：剔除附件绝对路径 token，只保留文字部分；
- * - 纯附件路径输入（只上传了视频/图片，没有文字）：直接显示路径本身，
- *   绝不能跳过它去取更早的消息，否则标题会长期停留在上一条命令/对话上。
- */
-// 内嵌在文本中的绝对路径（路径本身只含 ASCII 可见字符；可紧贴中文、无空格）
-const EMBEDDED_PATH_RE = /(?:[A-Za-z]:[\\/]|(?<![\w.])\/|~[\\/])[\x21-\x7e]*/g
-
-/** 把文本中内嵌的绝对路径替换为文件名（只保留可读部分）。 */
-function shortenPaths(text: string): string {
-  return text.replace(EMBEDDED_PATH_RE, (raw) => {
-    const cleaned = raw.replace(/\\/g, '/').replace(/\/+$/, '')
-    return cleaned.split('/').pop() || raw
-  })
-}
-
-function deriveHeaderTitle(
-  messages: ChatMessage[],
-  conv: any,
-  busyCommand?: string | null,
-): { currentTitle: string; currentTitleFull: string } {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i]
-    if (message.role !== 'user') continue
-    if ((message as any).type === 'answer') continue
-    const raw = String(message.content ?? '').trim()
-    if (!raw) continue
-    if (raw.startsWith('/')) {
-      const full = collapseSpaces(raw)
-      return { currentTitle: full.slice(0, 30), currentTitleFull: full }
-    }
-    const tokens = raw.split(/\s+/).filter(Boolean)
-    const hasText = tokens.some((tok) => !PATH_TOKEN_RE.test(tok))
-    if (hasText) {
-      // 路径替换成文件名（只保留可读部分），避免标题被长目录占满、截断后只剩几个字；
-      // 路径与中文粘连（无空格）时同样把 token 内部内嵌的路径替换掉。
-      const displayTokens = tokens.map((tok) => shortenPaths(tok))
-      const full = collapseSpaces(displayTokens.join(' ')) || collapseSpaces(raw)
-      return { currentTitle: full.slice(0, 30), currentTitleFull: collapseSpaces(raw) }
-    }
-    // 纯附件路径输入：完整路径就是这条用户输入（不截断，由 CSS 省略显示）
-    const fullPath = collapseSpaces(raw)
-    return { currentTitle: fullPath, currentTitleFull: fullPath }
-  }
-  const fallback = busyCommand || conv?.title || '新会话'
-  return { currentTitle: fallback, currentTitleFull: String(conv?.full_title || fallback) }
-}
-
 export default function App() {
   const [ready, setReady] = useState(false)
   const [authed, setAuthed] = useState(true)
@@ -299,6 +239,7 @@ export default function App() {
     deleteConversation,
     sendMessage,
     interrupt,
+    goHome,
     runCommand,
     runSlashCommand,
   } = useSessionStore()
@@ -463,14 +404,12 @@ export default function App() {
   }
 
   const currentConv = conversations.find((item) => item.id === currentId)
-  // 标题实时取「当前会话最新一条用户输入」而非会话列表里的旧 meta：
-  // 列表刷新存在延迟，会导致标题停留在上一条用户对话上。
-  // 斜杠命令与纯附件路径输入同样计入最新输入，发送/执行时标题立即刷新。
-  const { currentTitle, currentTitleFull } = deriveHeaderTitle(
-    messages,
-    currentConv,
-    commandBusy?.command,
-  )
+  // 会话标题在首条消息后由后端用 LLM 总结生成（见 routes/conversations.py）：
+  // 顶栏与侧边栏共用同一个标题，不再随最新输入实时改写
+  const currentTitle =
+    String(currentConv?.title || '').trim() || commandBusy?.command || '新会话'
+  const currentTitleFull =
+    String(currentConv?.full_title || currentConv?.title || '').trim() || currentTitle
 
   const isEmpty = messages.length === 0 && turns.length === 0
 
@@ -635,6 +574,7 @@ export default function App() {
               width={sidebarWidth}
               username={username}
               onSelect={selectConversation}
+              onHome={goHome}
               onCreate={() => createConversation()}
               onDelete={deleteConversation}
               onCollapse={() => setShowSidebar(false)}

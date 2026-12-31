@@ -341,6 +341,21 @@ class LLMAPIMessage:
     def get_msg(self):
         return self.api_messages
 
+    @property
+    def initial_msg_count(self) -> int:
+        """固定区消息数量（系统提示词 + 项目上下文 + 目录树），压缩时不动。"""
+        return int(getattr(self, "_initial_msg_count", 0) or 0)
+
+    def replace_messages(self, new_messages: list) -> None:
+        """用压缩后的消息列表整体替换存储层消息。
+
+        上下文压缩会摘要掉早期消息并删掉相应条目，必须写回存储层，
+        否则下一轮又会从旧列表重新计算（压缩等于没做）。
+        存储层的图像段不动：图像降级只在视图层做替换，两者互不干扰。
+        """
+        if isinstance(new_messages, list):
+            self.api_messages = new_messages
+
     def reset_context(self):
         """重置上下文：保留初始化时的系统级消息（system prompt + 项目上下文 + 目录树），
         清空其后的所有对话历史。

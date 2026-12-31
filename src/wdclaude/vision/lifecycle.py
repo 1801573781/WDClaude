@@ -34,7 +34,7 @@ class LifecycleState(str, Enum):
 
 DEFAULT_LIFETIME_ROUNDS = -1   # multimodal.image_lifetime_rounds，-1 = 永不降级
 DEFAULT_EVICT_ON_PRESSURE = True  # multimodal.image_evict_on_context_pressure
-DEFAULT_CROP_LIFETIME_ROUNDS = 2  # multimodal.crop_image_lifetime_rounds，view_image 裁剪图短寿命
+DEFAULT_CROP_LIFETIME_ROUNDS = 8  # multimodal.crop_image_lifetime_rounds，view_image 裁剪图寿命（2→8：少改写历史、少断缓存）
 DEFAULT_PRESSURE_KEEP_RECENT = 2  # multimodal.pressure_keep_recent_images，压力降级时保留的最近活跃图数
 PRESSURE_IMAGE_TOKENS = 1100      # 单张历史图像的粗估 token（与 query_loop 压力估算一致）
 PRESSURE_PLACEHOLDER_TOKENS = 40  # 降级占位符的粗估 token
@@ -118,6 +118,9 @@ class ImageLifecycleManager:
         self._pressure_free_tokens: int | None = None  # None=旧行为（全部历史降级）
         self._pending_inject_msg: int | None = None  # 注入当轮豁免标记（一次性）
         self._degraded_by_pressure: set[int] = set()  # msg_index 集合
+        # 恢复闸门：只有水位足够低（远低于降级触发点）才允许把降级的图恢复回来，
+        # 否则会出现「降级→水位回落→恢复→再超线」的每两轮抖动
+        self._restore_allowed = False
 
     # ------------------------------------------------------------------
     # 轮次推进
@@ -143,6 +146,15 @@ class ImageLifecycleManager:
         self._pressure_free_tokens = None
         self._pending_inject_msg = None
         self._degraded_by_pressure.clear()
+        self._restore_allowed = False
+
+    def set_restore_allowed(self, allowed: bool) -> None:
+        """恢复闸门：仅当水位足够低时才允许把降级图像恢复回来。
+
+        否则会出现「降到目标水位 → 水位回落一点 → 恢复 → 再超 90%」的抖动，
+        每两轮改写一次历史（缓存前缀被打断两次）。
+        """
+        self._restore_allowed = bool(allowed)
 
     def set_context_pressure(self, pressure: bool, free_tokens: int | None = None) -> None:
         """上下文水位信号（5.4 生存性降级）。
@@ -210,6 +222,38 @@ class ImageLifecycleManager:
         return False
 
     # ------------------------------------------------------------------
+    # 锚点重排（上下文压缩后调用）
+    # ------------------------------------------------------------------
+    def reanchor(self, index_map: list) -> None:
+        """压缩后重排锚点：index_map[新下标] = 旧下标（-1 表示新生成的摘要消息）。
+
+        上下文压缩会重排消息列表（早期消息被摘要掉），msg_index 锚点必须同步，
+        否则后续降级会把占位符替换到错误的消息位置。所在消息已被压缩掉的
+        图像记录直接丢弃（图像本身已不在历史里，无需再登记）。
+        """
+        old_to_new: dict = {}
+        for new_i, old_i in enumerate(index_map or []):
+            if isinstance(old_i, int) and old_i >= 0:
+                old_to_new[old_i] = new_i
+        if not old_to_new:
+            return
+        kept: list = []
+        for rec in self._records:
+            new_i = old_to_new.get(rec.msg_index)
+            if new_i is None:
+                continue  # 所在消息已被压缩掉：登记项作废
+            rec.msg_index = new_i
+            kept.append(rec)
+        self._records = kept
+        # 压力降级集合同样按新下标重建
+        self._degraded_by_pressure = {
+            old_to_new[i] for i in self._degraded_by_pressure if i in old_to_new
+        }
+        if self._pending_inject_msg is not None:
+            self._pending_inject_msg = old_to_new.get(self._pending_inject_msg)
+
+
+    # ------------------------------------------------------------------
     # 视图层渲染（组装请求时，存储层永不变动）
     # ------------------------------------------------------------------
     def render_view(self, api_messages: list[dict]) -> tuple[list[dict], DegradedSummary]:
@@ -243,7 +287,9 @@ class ImageLifecycleManager:
                 droppable = candidates[:-keep] if keep > 0 and len(candidates) > keep else []
                 need = int(self._pressure_free_tokens)
                 freed = 0
-                for rec in droppable:
+                # need <= 0 说明本轮无需再腾空间（水位已达标）：不能顺手再降一张，
+                # 否则会变成「每轮掉一两张」的慢性失血
+                for rec in droppable if need > 0 else []:
                     rec.state = LifecycleState.DEGRADED
                     self._degraded_by_pressure.add(rec.msg_index)
                     freed += max(
@@ -251,8 +297,9 @@ class ImageLifecycleManager:
                     )
                     if freed >= need:
                         break
-        elif not self._pressure_signal and self._degraded_by_pressure:
-            # 压力解除：恢复此前因「生存性降级」被替换的图像（可逆）
+        elif (not self._pressure_signal and self._restore_allowed
+              and self._degraded_by_pressure):
+            # 压力解除且水位已足够低：恢复此前因「生存性降级」被替换的图像（可逆）
             for rec in self._records:
                 if (
                     rec.msg_index in self._degraded_by_pressure

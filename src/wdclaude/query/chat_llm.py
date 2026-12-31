@@ -347,7 +347,8 @@ def _get_simple_chat_client():
 
 
 def simple_chat(prompt: str, temperature: float = 0.3, max_tokens: int = 1024,
-                  query: str = "", turn: str = "", timeout: float = 120) -> str:
+                  query: str = "", turn: str = "", timeout: float = 120,
+                  extra_body_override: dict = None) -> str:
     """非流式单轮调用，供记忆系统（提取器/整理器/进化器及意图压缩）使用。
 
     接收纯文本 prompt，构建单条 user 消息发送给 LLM，返回纯文本响应。
@@ -384,8 +385,13 @@ def simple_chat(prompt: str, temperature: float = 0.3, max_tokens: int = 1024,
         )
         # thinking 模式由 simple_chat.extra_body 决定：
         # 配置 disabled 就 disabled，配置 enabled 就 enabled
-        if sc_extra:
-            api_kwargs["extra_body"] = sc_extra
+        # extra_body_override 用于个别调用方强制覆盖（如生成标题时关闭思考）
+        effective_extra = sc_extra
+        if extra_body_override:
+            effective_extra = dict(sc_extra or {})
+            effective_extra.update(extra_body_override)
+        if effective_extra:
+            api_kwargs["extra_body"] = effective_extra
 
         response = sc_client.chat.completions.create(**api_kwargs)
         choice = response.choices[0]

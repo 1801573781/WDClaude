@@ -29,6 +29,18 @@ def _strip_ansi(text: str) -> str:
     return text.replace("\x00RN\x00", "\r\n")
 
 
+# 严禁终止/重启自身后端进程（wdclaude 是 AI 的宿主，杀掉它等于自杀：会话立即中断，
+# 而 AI 寄生在该进程内，没有能力把自己重新拉起）。此拦截是硬防线，系统提示词只是软提醒。
+_SELF_RESTART_PATTERNS = [
+    (re.compile(r"\bstop-process\b", re.I), "Stop-Process"),
+    (re.compile(r"\btaskkill\b", re.I), "taskkill"),
+    (re.compile(r"\btskill\b", re.I), "tskill"),
+    (re.compile(r"\bkill\b\s*-|taskkill", re.I), "kill"),
+    (re.compile(r"\bstart_web\.bat\b", re.I), "启动 start_web.bat"),
+    (re.compile(r"wdclaude\b[^\n]*--web", re.I), "重跑 wdclaude --web"),
+    (re.compile(r"wmic\b[^\n]*process[^\n]*delete", re.I), "wmic 删除进程"),
+]
+
 # LLM 可能输出占位符作为命令，必须检测并拒绝
 _INVALID_COMMAND_TOKENS = ["命令", "shell 命令", "<bash>", "bash"]
 # 严禁用外部命令搜索文件内容（findstr 受代码页影响，PowerShell 受执行策略影响），文件搜索应走 <file_view>
@@ -46,6 +58,15 @@ def tool_bash(command: str) -> str:
     for token in _INVALID_COMMAND_TOKENS:
         if token in stripped:
             return f"[BLOCKED] 无效命令：'{command}'。请提供真实的 shell 命令，例如 dir、echo 等。"
+
+    # 拦截终止/重启自身后端的命令：AI 运行在 wdclaude 进程内，杀掉它 = 自杀
+    for pattern, label in _SELF_RESTART_PATTERNS:
+        if pattern.search(stripped):
+            return (
+                f"[BLOCKED] 禁止终止或重启 wdclaude 自身后端：'{command}'（命中：{label}）。\n"
+                f"原因：你正运行在该后端进程内部，杀掉它会让当前会话立即中断，且你无法把它重新拉起。\n"
+                f"正确做法：改完代码或配置后，在回复中明确告诉用户「请手动重启 wdclaude 后端（start_web.bat）」。"
+            )
 
     # 拦截文件内容搜索命令（findstr 受代码页影响，PowerShell 受执行策略影响）
     cmd_lower = stripped.lower()

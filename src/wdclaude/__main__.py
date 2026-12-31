@@ -218,6 +218,7 @@ def main():
         sys.exit(1)
 
     # ── Web UI 启动（--web）──
+    # args.web = True
     if args.web:
         from wdclaude.bootstrap import ensure_first_run
         ensure_first_run(interactive=True)

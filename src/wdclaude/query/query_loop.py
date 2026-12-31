@@ -50,6 +50,10 @@ class QueryLoop:
         self._init_memory()
         self._memory_used = False
 
+        # Session 内上下文压缩器（A：把早期消息摘要掉、截断历史工具结果）
+        self._compressor = None
+        self._init_compressor()
+
         self._print_info = None
         self._print_llm_rsp = None
         self._print_llm_reasoning = None
@@ -125,6 +129,41 @@ class QueryLoop:
         self._current_loop_turn = 0
 
 
+    def _init_compressor(self):
+        """装配 Session 内上下文压缩器（独立组件，不通过 Memory 接口调用）。"""
+        try:
+            from wdclaude.memory_ex.context_compressor import ContextCompressor
+            comp = ContextCompressor(global_cfg)
+            comp.set_llm_chat_fn(self._summary_llm_call)
+            self._compressor = comp
+        except Exception as e:
+            logger.warning(f"上下文压缩器装配失败（跳过压缩）: {e}")
+            self._compressor = None
+
+
+    def _summary_llm_call(self, prompt, **kwargs):
+        """压缩摘要的 LLM 调用入口（单轮非流式，走 simple_chat 路由）。"""
+        try:
+            return chat_llm.simple_chat(
+                prompt, query="context_compression", turn="compress", **kwargs
+            )
+        except TypeError:
+            return chat_llm.simple_chat(prompt, **kwargs)
+
+
+    def _reset_compressor_state(self):
+        """重置压缩器状态（新会话 / 上下文重置）：恢复期计数与下标映射归零。"""
+        comp = getattr(self, "_compressor", None)
+        if comp is None:
+            return
+        try:
+            comp._recovery_counter = 0
+            comp._last_index_map = []
+            comp._last_compression_stats = None
+        except Exception:
+            pass
+
+
     def _init_memory(self):
         """通过工厂函数创建记忆实例，容错降级为 NoopMemory。"""
         try:
@@ -164,6 +203,7 @@ class QueryLoop:
         if self.api_messages:
             self.api_messages.reset_context()
             self._reset_native_image_state()
+            self._reset_compressor_state()
             logger.info("上下文已重置（保留系统提示词，清空对话历史）")
 
 
@@ -177,6 +217,7 @@ class QueryLoop:
         # 1. 重置 api_messages（仅保留 system_prompt）
         self.api_messages.reset_context()
         self._reset_native_image_state()
+        self._reset_compressor_state()
 
         # 2. 创建新的 SessionLog 实例
         self.session = SessionLog()
@@ -303,6 +344,7 @@ class QueryLoop:
         if command_context:
             # 斜杠命令会重置 api_messages，此前登记的原生图像已不在存储层
             self._reset_native_image_state()
+            self._reset_compressor_state()
 
         # Computer Use 单次任务步数预算：每个新 Query 重置一次
         # （provider 是进程级单例，Web UI 新建会话不重启进程，若不在此重置，
@@ -740,6 +782,56 @@ class QueryLoop:
             "content": "[视觉输入] B 消息已注入（" + preview + "...）"
         })
 
+    def _maybe_compress_context(self, msgs: list) -> list:
+        """上下文压缩（A）：把早期消息摘要掉、截断历史工具结果。
+
+        必须在图像降级（B）之前执行：压缩会重排消息列表，图像生命周期的
+        msg_index 锚点要按压缩产出的下标映射重排；顺序反过来就会把占位符
+        替换到错误的消息位置。
+        """
+        comp = getattr(self, "_compressor", None)
+        if comp is None:
+            return msgs
+        try:
+            new_msgs, stats = comp.compress(
+                msgs, int(self._last_prompt_tokens or 0),
+                self.api_messages.initial_msg_count,
+            )
+        except Exception as e:
+            logger.warning(f"上下文压缩失败，跳过本次压缩: {e}")
+            return msgs
+        if not stats:
+            return msgs
+        # 压缩产出的是新列表：不写回存储层的话，下一轮又从旧列表算起，压缩等于没做
+        self.api_messages.replace_messages(new_msgs)
+        # 压缩重排了消息列表 → 图像锚点同步重排（否则后续降级会替换错位置）
+        index_map = list(getattr(comp, "_last_index_map", []) or [])
+        if index_map and self._native_images_active:
+            try:
+                from wdclaude.vision import get_vision_runtime
+                get_vision_runtime().lifecycle.reanchor(index_map)
+            except Exception as e:
+                logger.warning(f"压缩后图像锚点重排失败: {e}")
+        # 上一轮的 prompt_tokens 已随压缩作废：清掉，让本轮估算按压缩后的真实列表算
+        self._last_prompt_tokens = 0
+        try:
+            self._print_info(
+                f"[上下文压缩] {stats['ratio_before']:.0%} → {stats['ratio_after']:.0%}"
+                f"（压缩 {stats.get('compressed_turns', 0)} 条消息，模式 {stats.get('mode', '')}）"
+            )
+        except Exception:
+            pass
+        self.session.log_dict_info({
+            "role": "system",
+            "content": (
+                f"[上下文压缩] {stats.get('mode', '')} 模式："
+                f"{stats['ratio_before']:.0%} → {stats['ratio_after']:.0%}，"
+                f"压缩 {stats.get('compressed_turns', 0)} 条消息"
+            ),
+        })
+        return self.api_messages.get_msg()
+
+
     def _api_messages_for_request(self, *, advance: bool = True) -> list:
         """组装本轮发给 LLM 的消息视图（native 图像生命周期在此生效）。
 
@@ -748,6 +840,9 @@ class QueryLoop:
           历史图像段替换为文本占位符）。存储层 api_messages 永不修改
         """
         msgs = self.api_messages.get_msg()
+        # （A）上下文压缩（早期消息摘要、历史工具结果截断）必须先于图像降级（B）
+        if advance:
+            msgs = self._maybe_compress_context(msgs)
         if not self._native_images_active:
             return msgs
         try:
@@ -788,10 +883,18 @@ class QueryLoop:
                 elif est < limit * 0.75:
                     self._ctx_pressure_active = False
                 if self._ctx_pressure_active:
-                    # 只降到够用：目标水位 80%，释放量 = 当前估算 - 目标水位
-                    target = int(limit * 0.8)
+                    # 只降到够用：目标水位 70%（低于解除阈值 75%）——一次降到位，
+                    # 下一轮水位即低于解除线，压力标志自然熄灭；否则会「降到 80%
+                    # → 仍高于 75% → 下轮再降一两张」的慢性失血，每轮都改写历史
+                    target = int(limit * 0.7)
                     free_tokens = max(0, int(est) - target)
                     lc.set_context_pressure(True, free_tokens=free_tokens)
+                    lc.set_restore_allowed(False)
+                else:
+                    # 恢复闸门：只有水位足够低才允许把降级的图恢复回来。
+                    # 阈值取 50%（远低于降级目标 70%），否则「刚好降到 70% →
+                    # 判定可恢复 → 图一回来又到 90% → 再降」会每轮振荡改写历史
+                    lc.set_restore_allowed(est <= limit * 0.5)
             except Exception:
                 pass
         try:
