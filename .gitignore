@@ -12,6 +12,9 @@ venv/
 build/
 *.egg
 
+# ===== 前端/TypeScript 构建缓存 =====
+*.tsbuildinfo
+
 # ===== .wdclaude 运行数据（v2.0 数据目录 wdclaude_v2_launch_data_model.md Phase A，/init 目录树同步排除）=====
 .wdclaude/log/
 .wdclaude/memory_storage/
@@ -24,10 +27,43 @@ build/
 .wdclaude/logo/
 .wdclaude/media/
 .wdclaude/webui/
+.wdclaude/video_analysis/
 .wdclaude/settings.local.json
+.wdclaude/allowed_roots.json
+.wdclaude/computer_use/grants.json
 .wdclaude/config/model_key.yaml
+.wdclaude/config/webui.yaml
 .wdclaude/config/webui_tokens.json
+.wdclaude/config/users.json
 .wdclaude/skills/openspec-*/
+
+# ===== 任意层级嵌套的 .wdclaude 运行数据（防止在 src/wdclaude 等子目录误启动后入库）=====
+**/.wdclaude/log/
+**/.wdclaude/memory_storage/
+**/.wdclaude/token_statistics/
+**/.wdclaude/tmp_output/
+**/.wdclaude/backups/
+**/.wdclaude/cache/
+**/.wdclaude/init/
+**/.wdclaude/data/
+**/.wdclaude/logo/
+**/.wdclaude/webui/
+**/.wdclaude/video_analysis/
+**/.wdclaude/config/model_key.yaml
+**/.wdclaude/config/webui.yaml
+**/.wdclaude/config/users.json
+**/.wdclaude/allowed_roots.json
+**/.wdclaude/computer_use/grants.json
+
+# 包内误启动生成的整个 .wdclaude 目录不入库，仅保留 media 空目录占位
+src/wdclaude/.wdclaude/*
+!src/wdclaude/.wdclaude/media/
+src/wdclaude/.wdclaude/media/*
+!src/wdclaude/.wdclaude/media/.gitkeep
+
+# media 在任意层级只允许占位文件，其余运行产物一律忽略
+**/.wdclaude/media/*
+!**/.wdclaude/media/.gitkeep
 
 # ===== 需求规格目录（本地私有需求文档，不入 git）=====
 spec/

@@ -1,3 +1,0 @@
-# WDClaude Web UI 配置（口令仅存哈希，不落明文）
-password_salt: c81e04bee46ade0f61c0ef2f3e7f7f56
-password_hash: 47011483c02bb7407b2279202ce414e247e024b47a60234c0deebcdf0b999c06
