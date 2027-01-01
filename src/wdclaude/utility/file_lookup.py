@@ -36,6 +36,10 @@ def _search_roots() -> list[Path]:
         except Exception:  # noqa: BLE001
             pass
         try:
+            roots.append(Path(paths.output_root_dir))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             roots.append(Path(paths.workspace))
         except Exception:  # noqa: BLE001
             pass

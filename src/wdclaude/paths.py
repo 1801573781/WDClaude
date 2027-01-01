@@ -116,25 +116,56 @@ class PathResolver:
 
     # ── .wdclaude 下各数据目录 ──
     @property
+    def output_root_dir(self) -> Path:
+        """工作区产出根目录 <workspace>/.wdclaude/tmp_output（不含用户/会话子目录）。"""
+        return self.workspace / '.wdclaude' / 'tmp_output'
+
+    def session_output_dir_for(self, username, stamp) -> Path:
+        """计算两级产出子目录 <workspace>/.wdclaude/tmp_output/<用户名>/<时间戳>。
+
+        一级子目录 = 用户名（如 adm）；二级子目录 = 该会话第一次绘画/落盘的时间戳。
+        未显式传入用户名时回退到运行时当前用户名（默认 adm）。
+        仅计算路径，不创建目录（首次写入文件时由写入方按需创建）。
+        """
+        resolved_user = username or getattr(_RUNTIME, "username", "") or DEFAULT_OUTPUT_USER
+        user = _safe_component(resolved_user)
+        session = _safe_component(stamp or DEFAULT_OUTPUT_USER)
+        return self.output_root_dir / user / session
+
+    def _scoped_output(self, base) -> Path:
+        """在产出根目录下按「用户名 / 会话时间戳」两级分目录（会话级缓存）。"""
+        session = getattr(_RUNTIME, "session_output", "")
+        if session:
+            return Path(session)
+        user = _safe_component(getattr(_RUNTIME, "username", "") or DEFAULT_OUTPUT_USER)
+        stamp = getattr(_RUNTIME, "session_stamp", "")
+        if not stamp:
+            import time as _time
+            stamp = _time.strftime("%Y%m%d_%H%M%S")
+            _RUNTIME.session_stamp = stamp
+        return Path(base) / user / stamp
+
+    @property
     def workspace_output_dir(self) -> Path:
-        """工作区产出目录 <workspace>/.wdclaude/tmp_output。
+        """工作区产出目录 <workspace>/.wdclaude/tmp_output/<用户名>/<会话时间戳>。
 
         非编码产出（PPT/文档/图片/视频/分析脚本等）统一落在工作区内，
-        不再污染编码项目目录。
+        不再污染编码项目目录；并按用户名与首次落盘时间两次分目录，
+        便于同一用户在多次绘画/会话之间隔离产物。
         """
-        return self.workspace / '.wdclaude' / 'tmp_output'
+        return self._scoped_output(self.output_root_dir)
 
     @property
     def code_output_dir(self) -> Path:
         """临时输出目录（探索/测试/草稿）。
 
-        已显式设置 workspace 时锚定工作区（<workspace>/.wdclaude/tmp_output），
-        未设置时回退到编码项目目录（B/.wdclaude/tmp_output）。
+        已显式设置 workspace 时锚定工作区（<workspace>/.wdclaude/tmp_output/<用户>/<时间>），
+        未设置时回退到编码项目目录（B/.wdclaude/tmp_output/<用户>/<时间>）。
         """
         override = getattr(_RUNTIME, "workspace", None)
         if override:
             return self.workspace_output_dir
-        return self.data_root / 'tmp_output'
+        return self._scoped_output(self.data_root / 'tmp_output')
 
     @property
     def logs_dir(self) -> Path:
@@ -259,7 +290,8 @@ class PathResolver:
             self.b_config_dir,
             self.b_config_dir / 'role',
             self.b_config_dir / 'memory',
-            self.code_output_dir,
+            self.data_root / 'tmp_output',
+            self.output_root_dir,
             self.logs_dir,
             self.sessions_dir,
             self.memory_root,
@@ -281,11 +313,33 @@ class PathResolver:
             d.mkdir(parents=True, exist_ok=True)
 
 
+# 未指定用户时的默认用户名（与 Web UI 默认账号一致）
+DEFAULT_OUTPUT_USER = 'adm'
+
+# 目录名非法字符（Windows 不允许 \ / : * ? " < > |）
+_BAD_DIR_CHARS = '\\/:*?"<>|'
+
+
+def _safe_component(name) -> str:
+    """把用户名 / 时间戳清洗成可用的目录名片段。"""
+    s = str(name or '').strip() or DEFAULT_OUTPUT_USER
+    for ch in _BAD_DIR_CHARS:
+        s = s.replace(ch, '_')
+    s = s.strip(' .')
+    return s or DEFAULT_OUTPUT_USER
+
+
 class _RuntimeRoots:
     """运行时根目录覆盖（CLI 启动设置 / 设置面板写入）。"""
 
     code_project: str = ""
     workspace: str = ""
+    # 当前用户名（产出目录一级子目录）
+    username: str = ""
+    # 当前会话的时间戳名（产出目录二级子目录）
+    session_stamp: str = ""
+    # 当前会话的产出目录（WebUI 每个会话独占一个时间戳目录）
+    session_output: str = ""
 
 
 _RUNTIME = _RuntimeRoots()
@@ -294,13 +348,35 @@ _RUNTIME = _RuntimeRoots()
 def set_code_project(path_str) -> str:
     """设置编码项目目录（code_project），返回规范化路径。"""
     _RUNTIME.code_project = str(path_str or "").strip()
+    # 根目录切换后旧会话的产出路径已失效，重新按新根计算
+    _RUNTIME.session_output = ""
+    _RUNTIME.session_stamp = ""
     return _RUNTIME.code_project
 
 
 def set_workspace(path_str) -> str:
     """设置工作区目录（workspace），返回规范化路径。"""
     _RUNTIME.workspace = str(path_str or "").strip()
+    _RUNTIME.session_output = ""
+    _RUNTIME.session_stamp = ""
     return _RUNTIME.workspace
+
+
+def set_username(name) -> str:
+    """设置当前用户名（产出目录一级子目录），返回规范化名称。"""
+    value = _safe_component(name)
+    if value != _RUNTIME.username:
+        _RUNTIME.username = value
+        # 用户切换：旧会话的产出目录与时间戳不再适用
+        _RUNTIME.session_output = ""
+        _RUNTIME.session_stamp = ""
+    return value
+
+
+def set_session_output(path_str) -> str:
+    """设置当前会话的产出目录（WebUI 每个会话独占一个时间戳子目录）。"""
+    _RUNTIME.session_output = str(path_str or "").strip()
+    return _RUNTIME.session_output
 
 
 def get_runtime_roots() -> dict:

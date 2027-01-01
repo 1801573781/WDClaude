@@ -31,6 +31,7 @@ from .routes import conversations as conversations_route
 from .routes import memory as memory_route
 from .routes import project as project_route
 from .routes import settings as settings_route
+from .routes import skills as skills_route
 from .routes import tests as tests_route
 from .routes import uploads as uploads_route
 from .routes import utils as utils_route
@@ -130,7 +131,16 @@ def create_app(
     sessions = SessionManager()
     auth = get_auth(password=password)
 
-    init_deps(sessions, commands, projects, artifacts, auth)
+    try:
+        from ..skill_center import create_default_service
+        from ..skill_center import factory as skill_factory
+
+        skills = create_default_service()
+        skill_factory.set_service(skills)
+    except Exception:  # noqa: BLE001 - 技能服务初始化失败不阻断服务启动
+        skills = None
+
+    init_deps(sessions, commands, projects, artifacts, auth, skills)
 
     # 应用已保存的目录配置（users.json）：否则重启后运行时根目录仍是启动目录，
     # 「编码项目目录 / 工作区」要等到用户在设置里再点一次保存才生效。
@@ -217,6 +227,7 @@ def create_app(
     app.include_router(conversations_route.router)
     app.include_router(project_route.router)
     app.include_router(settings_route.router)
+    app.include_router(skills_route.router)
     app.include_router(artifacts_route.router)
     app.include_router(memory_route.router)
     app.include_router(bugs_route.router)

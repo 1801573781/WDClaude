@@ -23,16 +23,19 @@ __all__ = ["router"]
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
-def _apply_dirs(code_project: str, workspace: str) -> None:
+def _apply_dirs(code_project: str, workspace: str, username: str = "") -> None:
     """把目录配置同步到引擎与项目服务（失败不阻断保存）。"""
 
     try:
-        from ...paths import set_code_project, set_workspace  # noqa: F401
+        from ...paths import set_code_project, set_username, set_workspace  # noqa: F401
 
         # 空串也要写入：用户删除配置后运行时根必须回到默认（启动目录），
         # 否则旧的 code_project/workspace 会继续生效，界面显示已清空但实际没变。
         set_code_project(code_project)
         set_workspace(workspace)
+        if username:
+            # 产出目录一级子目录 = 用户名
+            set_username(username)
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -134,7 +137,9 @@ async def save_settings(request: Request) -> Any:
         if value and not Path(value).expanduser().is_dir():
             return error("DIR_NOT_FOUND", f"{label}不存在：{value}", status=400)
     conf = settings_store.save(username, code_project=code_project, workspace=workspace)
-    await run_sync(_apply_dirs, conf.get("code_project", ""), conf.get("workspace", ""))
+    await run_sync(
+        _apply_dirs, conf.get("code_project", ""), conf.get("workspace", ""), username
+    )
     conf["settings_ready"] = bool(conf["code_project"] and conf["workspace"])
     return ok(conf)
 
@@ -148,6 +153,8 @@ async def delete_settings(request: Request, field: str = "") -> Any:
         return deny
     username = current_username(request)
     conf = settings_store.remove(username, field=field)
-    await run_sync(_apply_dirs, conf.get("code_project", ""), conf.get("workspace", ""))
+    await run_sync(
+        _apply_dirs, conf.get("code_project", ""), conf.get("workspace", ""), username
+    )
     conf["settings_ready"] = bool(conf["code_project"] and conf["workspace"])
     return ok(conf)

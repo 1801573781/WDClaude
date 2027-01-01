@@ -7,8 +7,10 @@ import SessionList from '../components/SessionList'
 import SettingsModal, { type DirSettings } from '../components/SettingsModal'
 import TurnCard from '../components/TurnCard'
 import Workbench from '../components/Workbench'
+import SkillsPage from '../features/skills/SkillsPage'
 import { formatClock } from '../lib/time'
 import type { ChatMessage, Turn } from '../lib/types'
+import { useDraftStore } from '../stores/draftStore'
 import { useSessionStore } from '../stores/sessionStore'
 import LoginPage from './LoginPage'
 
@@ -66,6 +68,8 @@ export default function App() {
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showWorkbench, setShowWorkbench] = useState(() => window.innerWidth > 1100)
   const [showSidebar, setShowSidebar] = useState(() => window.innerWidth > 860)
+  // 主区视图：chat=对话（含右侧工作台），skills=技能中心整页
+  const [view, setView] = useState<'chat' | 'skills'>('chat')
   const [sidebarWidth, setSidebarWidth] = useState(() => readStoredNumber('wd.sidebarWidth', 260))
   const [workbenchWidth, setWorkbenchWidth] = useState(() =>
     readStoredNumber('wd.workbenchWidth', 336),
@@ -573,14 +577,23 @@ export default function App() {
               connection={connection}
               width={sidebarWidth}
               username={username}
-              onSelect={selectConversation}
-              onHome={goHome}
+              view={view}
+              onOpenSkills={() => setView('skills')}
+              onSelect={(id) => {
+                setView('chat')
+                void selectConversation(id)
+              }}
+              onHome={() => {
+                setView('chat')
+                goHome()
+              }}
               onCreate={() => {
                 // 与顶栏「New Session」完全等价：先重置当前会话的模型上下文，
                 // 再新建并切换到一个空会话。只调 createConversation 时，旧会话的
                 // QueryLoop 上下文仍留在内存（切回去依旧超限），且当前会话为空时
                 // 会被「空会话复用」逻辑吃掉，点了像没反应。
                 if (running || commandBusy) return
+                setView('chat')
                 void runSlashCommand('/new session')
               }}
               onDelete={deleteConversation}
@@ -604,6 +617,16 @@ export default function App() {
         )}
 
         <div className="center" data-pane="center">
+          {view === 'skills' ? (
+            <SkillsPage
+              onBack={() => setView('chat')}
+              onTrySkill={(text) => {
+                useDraftStore.getState().offer(text)
+                setView('chat')
+              }}
+            />
+          ) : (
+          <>
           <div className="chat-header">
             {!showSidebar && (
               <button
@@ -701,9 +724,11 @@ export default function App() {
               onInterrupt={interrupt}
             />
           )}
+          </>
+          )}
         </div>
 
-        {showWorkbench && (
+        {view === 'chat' && showWorkbench && (
           <>
             <div
               className={`resize-handle${resizing === 'right' ? ' active' : ''}`}

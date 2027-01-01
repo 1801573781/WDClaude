@@ -255,9 +255,8 @@ class LLMAPIMessage:
         替换为实际目录路径。统一使用正斜杠格式。
         """
         root_str = str(self.project_root.resolve()).replace("\\", "/")
-        ws_path = _paths.workspace
-        ws_str = str(ws_path).replace("\\", "/")
-        out_str = str(ws_path / ".wdclaude" / "tmp_output").replace("\\", "/")
+        ws_str = str(_paths.workspace).replace("\\", "/")
+        out_str = str(_paths.workspace_output_dir).replace("\\", "/")
         text = text.replace("${project_root}", root_str)
         text = text.replace("${workspace_output}", out_str)
         return text.replace("${workspace}", ws_str)

@@ -9,6 +9,7 @@ import {
   stopRecording,
   subscribeRecorder,
 } from '../lib/screenRecorder'
+import { useDraftStore } from '../stores/draftStore'
 
 interface Props {
   running: boolean
@@ -87,6 +88,24 @@ export default function Composer({
   const rec = useSyncExternalStore(subscribeRecorder, getRecorderSnapshot)
   const recording = rec.recording
   const recSeconds = rec.seconds
+  // 技能「试一试」通过草稿 store 注入指令模板（只订阅 seq，避免整体重渲染）
+  const draftSeq = useDraftStore((s) => s.seq)
+  const lastDraftSeqRef = useRef(0)
+  useEffect(() => {
+    if (!draftSeq || draftSeq === lastDraftSeqRef.current) return
+    lastDraftSeqRef.current = draftSeq
+    const incoming = useDraftStore.getState().text
+    if (!incoming) return
+    setValue((prev) => (prev.trim() ? `${prev}\n${incoming}` : incoming))
+    window.setTimeout(() => {
+      const el = ref.current
+      if (el) {
+        el.focus()
+        el.style.height = 'auto'
+        el.style.height = `${Math.min(el.scrollHeight, 180)}px`
+      }
+    }, 0)
+  }, [draftSeq])
 
   // 登记上传回调：录制结束后文件优先交给当前挂载的输入框上传，未挂载则暂存待补传
   useEffect(() => {

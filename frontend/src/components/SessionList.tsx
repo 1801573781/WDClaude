@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { MessageSquare, PanelLeftClose, Plus, Settings, Trash2, User } from 'lucide-react'
+import { MessageSquare, PanelLeftClose, Plus, Puzzle, Settings, Trash2, User } from 'lucide-react'
 import type { ConnectionState } from '../api/ws'
 import { formatSessionTime } from '../lib/time'
 
@@ -9,6 +9,9 @@ interface Props {
   connection: ConnectionState
   width: number
   username?: string
+  /** 主区当前视图：chat=对话，skills=技能整页 */
+  view?: 'chat' | 'skills'
+  onOpenSkills?: () => void
   onSelect: (id: string) => void
   onHome?: () => void
   onCreate: () => void
@@ -31,6 +34,8 @@ export default function SessionList({
   connection,
   width,
   username = 'adm',
+  view = 'chat',
+  onOpenSkills,
   onSelect,
   onHome,
   onCreate,
@@ -70,6 +75,17 @@ export default function SessionList({
         <Plus size={15} />
         新建会话
       </button>
+
+      <nav className="side-nav">
+        <button
+          className={`side-nav-item${view === 'skills' ? ' active' : ''}`}
+          title="技能中心"
+          onClick={() => onOpenSkills?.()}
+        >
+          <Puzzle size={15} />
+          技能
+        </button>
+      </nav>
 
       <div className="sidebar-section-label">全部会话</div>
 

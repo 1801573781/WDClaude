@@ -26,6 +26,42 @@
 
 /* ---------- 侧边栏用户名与菜单 ---------- */
 
+/* ---------- 侧边栏主导航（新建会话 + 技能） ---------- */
+
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px 2px;
+}
+
+.side-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s, color 0.12s;
+}
+
+.side-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.side-nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
 .sidebar-footer {
   display: flex;
   align-items: center;
@@ -2871,6 +2907,61 @@ textarea:focus {
 .artifact-tree-icon.artifact-icon-video {
   background: #eef2ff;
   color: #4d6bfe;
+}
+
+/* 不同文件类型图标配色（类似资源管理器，一眼区分文件类型） */
+.artifact-icon.artifact-icon-ppt,
+.artifact-tree-icon.artifact-icon-ppt {
+  background: #fff1e6;
+  color: #ea580c;
+}
+
+.artifact-icon.artifact-icon-doc,
+.artifact-tree-icon.artifact-icon-doc {
+  background: #e8f1ff;
+  color: #2563eb;
+}
+
+.artifact-icon.artifact-icon-pdf,
+.artifact-tree-icon.artifact-icon-pdf {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.artifact-icon.artifact-icon-excel,
+.artifact-tree-icon.artifact-icon-excel {
+  background: #e6f7ee;
+  color: #15803d;
+}
+
+.artifact-icon.artifact-icon-json,
+.artifact-tree-icon.artifact-icon-json {
+  background: #fef6db;
+  color: #b45309;
+}
+
+.artifact-icon.artifact-icon-code,
+.artifact-tree-icon.artifact-icon-code {
+  background: #eef0ff;
+  color: #5b5bd6;
+}
+
+.artifact-icon.artifact-icon-audio,
+.artifact-tree-icon.artifact-icon-audio {
+  background: #fdeaf7;
+  color: #c0269a;
+}
+
+.artifact-icon.artifact-icon-archive,
+.artifact-tree-icon.artifact-icon-archive {
+  background: #f1eefb;
+  color: #7c3aed;
+}
+
+.artifact-icon.artifact-icon-file,
+.artifact-tree-icon.artifact-icon-file {
+  background: var(--bg-soft);
+  color: var(--text-soft);
 }
 
 /* ---------- 产物列表删除 ---------- */

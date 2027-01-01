@@ -127,6 +127,40 @@ class AgentRuntime:
             self._status = status
         self.event_bus.push("status", {"phase": status})
 
+    # ---------- 会话产出目录（用户名 / 首次绘画时间 两级子目录） ----------
+
+    def prepare_output_dir(self) -> str:
+        """确定并注入本会话的产出目录（首次调用时生成并持久化时间戳）。
+
+        两级子目录：一级 = 用户名（如 adm），二级 = 该会话第一次绘画/落盘的时间戳。
+        已分配过的会话复用同一目录，保证同一会话产物落在同一处。
+        """
+        target = ""
+        if self.store is not None:
+            try:
+                target = str(self.store.output_dir(self.conversation_id) or "")
+            except Exception:  # noqa: BLE001
+                target = ""
+        try:
+            from ...paths import paths as _paths
+        except Exception:  # noqa: BLE001
+            return target
+        if not target:
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            target = str(_paths.session_output_dir_for("", stamp))
+            if self.store is not None:
+                try:
+                    self.store.set_output_dir(self.conversation_id, target)
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            from ...paths import set_session_output
+
+            set_session_output(target)
+        except Exception:  # noqa: BLE001
+            pass
+        return target
+
     # ---------- 引擎创建 ----------
 
     def _build_query_loop(self) -> Any:
@@ -429,6 +463,9 @@ class AgentRuntime:
             self._done_emitted = False
             self._last_info_text = ""
 
+        # 产出目录两级子目录：<workspace>/.wdclaude/tmp_output/<用户名>/<首次绘画时间>
+        self.prepare_output_dir()
+
         self.event_bus.push("turn_start", {"turn": self._turn_index, "user_message": user_message})
 
         # 捕获调用线程（请求线程）登记的提问上下文，交给 worker 线程继承
@@ -459,6 +496,7 @@ class AgentRuntime:
 
         try:
             with self.interrupts.executing(self.conversation_id):
+                self.prepare_output_dir()
                 loop = self.query_loop
                 if loop is None:
                     self.event_bus.push(

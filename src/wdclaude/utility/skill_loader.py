@@ -63,42 +63,51 @@ class SkillLoader:
     def _parse_frontmatter(content: str) -> Optional[Dict[str, str]]:
         """解析 YAML frontmatter (--- ... ---)，返回键值对字典。
 
-        不使用 pyyaml，仅支持简单的 key: value 格式。
-        纯函数，无 I/O 副作用，便于单元测试。
+        解析规则统一由 skill_center.frontmatter 提供（单一实现）。
         """
-        match = re.match(r'^---\s*\n(.*?)\n---\s*\n', content, re.DOTALL)
-        if not match:
-            return None
+        try:
+            from wdclaude.skill_center import frontmatter as _fm
 
-        yaml_text = match.group(1)
-        result: Dict[str, str] = {}
-        for line in yaml_text.split('\n'):
-            line = line.strip()
-            if not line:
-                continue
-            # 精确匹配 key: value，兼容行内注释和引号
-            kv_match = re.match(
-                r'^(\w[\w\s]*?)\s*:\s*(.+?)(?:\s*#.*)?$', line
-            )
-            if kv_match:
-                key = kv_match.group(1).strip()
-                value = kv_match.group(2).strip()
-                # 去除引号
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-                    value = value[1:-1]
-                result[key] = value
-
-        return result if result else None
+            parsed, _ = _fm.parse(content)
+            return parsed if parsed else None
+        except Exception:  # noqa: BLE001 - 领域模块不可用时保持兼容
+            match = re.match(r'^---\s*\n(.*?)\n---\s*\n', content, re.DOTALL)
+            if not match:
+                return None
+            result: Dict[str, str] = {}
+            for line in match.group(1).split('\n'):
+                line = line.strip()
+                if not line:
+                    continue
+                kv_match = re.match(r'^(\w[\w\s]*?)\s*:\s*(\S.*?)(?:\s*#.*)?$', line)
+                if kv_match:
+                    result[kv_match.group(1).strip()] = kv_match.group(2).strip()
+            return result if result else None
 
 
     # ========== L2: 完整技能正文加载 ==========
 
 
+    def _enabled_names(self) -> Optional[set]:
+        """当前启用的技能名集合（由技能服务提供）；服务不可用时返回 None（不过滤）。"""
+        try:
+            from wdclaude.skill_center import factory as _sf
+
+            service = _sf.get_service()
+            if service is None:
+                return None
+            return set(service.enabled_names())
+        except Exception:  # noqa: BLE001
+            return None
+
     def load_full_skill(self, skill_name: str) -> Optional[str]:
         """L2: 加载指定 Skill 的完整 SKILL.md 内容（去掉 frontmatter），并缓存。
 
-        失败或不存在时返回 None。
+        失败、不存在或已被关闭时返回 None。
         """
+        names = self._enabled_names()
+        if names is not None and skill_name not in names:
+            return None
         if skill_name in self._full_content_cache:
             return self._full_content_cache[skill_name]
 
@@ -180,7 +189,18 @@ class SkillLoader:
         self._full_content_cache.clear()
 
     def delete_skill(self, skill_name: str) -> bool:
-        """删除指定技能目录（仅允许删除当前技能根下的顶层目录）。"""
+        """删除指定技能目录（优先委托技能服务；仅允许删除项目技能）。"""
+        try:
+            from wdclaude.skill_center import factory as _sf
+
+            service = _sf.get_service()
+            if service is not None:
+                service.delete(skill_name)
+                # 通过服务 on_change 回调统一失效（若回调未注册则手动清一次）
+                self.invalidate_cache()
+                return True
+        except Exception:  # noqa: BLE001 - 服务不可用/技能不存在时回退本地删除
+            pass
         target_entry = None
         for meta in self._scan():
             if meta.get("name") == skill_name:
@@ -208,12 +228,16 @@ class SkillLoader:
         return [meta["name"] for meta in self._scan()]
 
 
-    def format_skills_prompt(self) -> str:
+    def format_skills_prompt(self, enabled_only: bool = True) -> str:
         """基于已扫描的元数据，生成系统提示词用的 Markdown 清单。
 
-        无 Skill 时返回空字符串。
+        无 Skill 时返回空字符串。enabled_only 时过滤掉被关闭的技能。
         """
         metadata_list = self._scan()
+        if enabled_only:
+            names = self._enabled_names()
+            if names is not None:
+                metadata_list = [m for m in metadata_list if m.get("name") in names]
         if not metadata_list:
             return ""
 

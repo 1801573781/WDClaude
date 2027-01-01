@@ -1,0 +1,25 @@
+
+def read_layer1(self) -> str:
+        """读取 Layer 1（MEMORY.md）内容。"""
+        try:
+            return self._layer1_path.read_text(encoding="utf-8")
+        except Exception as e:
+            logger.error(f"读取 Layer 1 失败: {e}")
+            return ""
+
+    def write_layer1(self, content: str) -> bool:
+        """原子写入 Layer 1（先备份再替换）。"""
+        # 备份
+        bak_path = self._layer1_path.with_suffix(".md.bak")
+        if self._layer1_path.exists():
+            try:
+                bak_path.write_text(
+                    self._layer1_path.read_text(encoding="utf-8"), encoding="utf-8"
+                )
+            except Exception as e:
+                logger.warning(f"Layer 1 备份失败: {e}")
+
+        return _atomic_write(self._layer1_path, content)
+
+    def get_layer1_stats(self) -> Dict[str, int]:
+

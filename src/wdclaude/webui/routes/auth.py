@@ -42,7 +42,7 @@ async def login(request: Request) -> Any:
         from .settings import _apply_dirs
 
         conf = settings_store.get(username)
-        _apply_dirs(conf.get("code_project", ""), conf.get("workspace", ""))
+        _apply_dirs(conf.get("code_project", ""), conf.get("workspace", ""), username)
     except Exception:  # noqa: BLE001 - 同步失败不阻断登录
         pass
 

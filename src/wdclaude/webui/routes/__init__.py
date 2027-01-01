@@ -20,6 +20,7 @@ class _Deps:
         self.projects: Any = None
         self.artifacts: Any = None
         self.auth: Any = None
+        self.skills: Any = None
         self.started_at: str = ""
         self.version: str = "0.1.0"
 
@@ -30,12 +31,14 @@ class _Deps:
         projects: Any,
         artifacts: Any,
         auth: Any = None,
+        skills: Any = None,
     ) -> None:
         self.sessions = sessions
         self.commands = commands
         self.projects = projects
         self.artifacts = artifacts
         self.auth = auth
+        self.skills = skills
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -56,10 +59,11 @@ def init_deps(
     projects: Any,
     artifacts: Any,
     auth: Any = None,
+    skills: Any = None,
 ) -> _Deps:
     """初始化全局依赖容器。"""
 
-    deps.init(sessions, commands, projects, artifacts, auth)
+    deps.init(sessions, commands, projects, artifacts, auth, skills)
     return deps
 
 

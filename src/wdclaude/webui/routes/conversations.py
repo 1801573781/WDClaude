@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from ..adapters import ask_user_bridge
 from ..storage import conversations_dir
 from . import deps
-from .common import error, ok, require_auth, run_sync
+from .common import current_username, error, ok, require_auth, run_sync
 
 __all__ = ["router"]
 
@@ -138,6 +138,13 @@ async def send_message(conversation_id: str, request: Request) -> Any:
     )
 
     runtime = entry.runtime
+    # 同步当前用户名（产出目录一级子目录 = 用户名）
+    try:
+        from ...paths import set_username
+
+        set_username(current_username(request))
+    except Exception:  # noqa: BLE001
+        pass
     # 登记活跃会话，供 AskUserQuestion 的 provider 推送事件
     ask_user_bridge.set_current_conversation(
         conversation_id,

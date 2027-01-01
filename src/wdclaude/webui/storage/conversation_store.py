@@ -485,6 +485,24 @@ class ConversationStore:
                 data["updated_at"] = _now_iso()
                 self._write(data)
 
+    def output_dir(self, conversation_id: str) -> str:
+        """读取该会话的产出目录（尚未分配时返回空串）。"""
+
+        with _LOCK:
+            data = self._read(conversation_id) or {}
+            return str(data.get("output_dir") or "")
+
+    def set_output_dir(self, conversation_id: str, output_dir: str) -> Optional[Dict[str, Any]]:
+        """记录该会话的产出目录（两级子目录：<用户名>/<首次绘画时间>）。"""
+
+        with _LOCK:
+            data = self._read(conversation_id)
+            if data is None:
+                return None
+            data["output_dir"] = str(output_dir or "")
+            self._write(data)
+            return data
+
     def set_project_root(self, conversation_id: str, project_root: str) -> Optional[Dict[str, Any]]:
         with _LOCK:
             data = self._read(conversation_id)

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "media_gen": {
+      "enabled": true,
+      "pinned": false,
+      "usage_count": 1,
+      "last_used_at": "2027-01-01T11:14:16Z"
+    }
+  }
+}

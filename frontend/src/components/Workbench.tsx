@@ -6,27 +6,24 @@ import {
   Download,
   ExternalLink,
   FileText,
-  Film,
   Folder,
   FolderOpen,
-  Image as ImageIcon,
   PanelRightClose,
   RefreshCw,
-  Sparkles,
   Trash2,
 } from 'lucide-react'
 import { Rest } from '../api/client'
 import { useSessionStore } from '../stores/sessionStore'
+import { FileKindIcon, fileIconCategory } from '../lib/fileIcon'
 import CopyMenu, { type CopyMenuItem, type CopyMenuState } from './CopyMenu'
 
-const TABS = ['工作区', '编码项目', '多媒体分析', '技能', '记忆', 'Token'] as const
+const TABS = ['工作区', '编码项目', '多媒体分析', '记忆', 'Token'] as const
 type Tab = (typeof TABS)[number]
 
 const TAB_HINT: Record<Tab, string> = {
   工作区: '本次会话生成的文件（图片/视频/文档），可切换「文件列表」或「目录结构」查看，点击文件即可预览内容',
   编码项目: '编码项目目录树，点击文件即可预览内容',
   多媒体分析: '音视频处理中间文件（音轨、分句、转写、关键帧、变化事件、对齐信息）',
-  技能: '当前已安装的所有技能，点击技能即可查看完整说明；支持打开或定位技能文件',
   记忆: '跨会话的长期记忆概览与条目',
   Token: '本会话的 Token 消耗统计',
 }
@@ -279,14 +276,10 @@ function ArtifactTreeNode({
         title={path}
       >
         <span className="tree-spacer" />
-        <span className={`artifact-tree-icon artifact-icon-${node.kind || 'text'}`}>
-          {node.kind === 'video' ? (
-            <Film size={13} />
-          ) : node.kind === 'image' ? (
-            <ImageIcon size={13} />
-          ) : (
-            <FileText size={13} />
-          )}
+        <span
+          className={`artifact-tree-icon artifact-icon-${fileIconCategory(node.name || node.path, node.kind)}`}
+        >
+          <FileKindIcon name={node.name || path} kind={node.kind} size={13} />
         </span>
         <span className="tree-name">{node?.name || path}</span>
         <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
@@ -379,9 +372,6 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
   const [videoRoot, setVideoRoot] = useState('')
   const [videoTaskKey, setVideoTaskKey] = useState('')
   const [videoTree, setVideoTree] = useState<any>(null)
-  const [skills, setSkills] = useState<any[]>([])
-  const [skillPreview, setSkillPreview] = useState<any>(null)
-  const [skillMessage, setSkillMessage] = useState('')
   const [showAllSessions, setShowAllSessions] = useState(false)
   const [recallQuery, setRecallQuery] = useState('')
   const [recallResult, setRecallResult] = useState<any>(null)
@@ -570,10 +560,6 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
       setPreviewMessage('')
       return
     }
-    if (target === '技能') {
-      setSkillPreview(null)
-      setSkillMessage('')
-    }
     setLoading(true)
     try {
       if (target === '记忆') {
@@ -589,10 +575,6 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
         setVideoRoot(String(res?.root || ''))
         setVideoSessions(Array.isArray(res?.sessions) ? res.sessions : [])
         setData({ ok: true })
-      } else if (target === '技能') {
-        const res = await Rest.skills()
-        setSkills(Array.isArray(res?.skills) ? res.skills : [])
-        setData({ total: Number(res?.total || 0) })
       } else if (target === 'Token') {
         setData(tokens || (currentId ? await Rest.tokens(currentId) : null))
       }
@@ -619,37 +601,6 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
     } catch (error: any) {
       setFilePreview(null)
       setFileMessage(error?.message || '读取失败')
-    }
-  }
-
-  const openSkill = async (name: string, file: string) => {
-    if (!file) return
-    setSkillMessage('')
-    if (skillPreview && skillPreview.name === name) {
-      setSkillPreview(null)
-      return
-    }
-    try {
-      const data = await Rest.artifactPreview(file)
-      setSkillPreview({ name, ...data })
-    } catch (error: any) {
-      setSkillPreview(null)
-      setSkillMessage(error?.message || '读取失败')
-    }
-  }
-
-  const deleteSkill = async (name: string) => {
-    if (!name) return
-    if (!window.confirm(`删除技能「${name}」及其整个技能目录？该操作会从磁盘移除技能文件，不可恢复。`)) return
-    try {
-      await Rest.deleteSkill(name)
-      if (skillPreview?.name === name) setSkillPreview(null)
-      const res = await Rest.skills()
-      setSkills(Array.isArray(res?.skills) ? res.skills : [])
-      setData({ total: Number(res?.total || 0) })
-      notify('已删除技能', true)
-    } catch (error: any) {
-      notify(error?.message || '删除失败', false)
     }
   }
 
@@ -780,7 +731,7 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
       </div>
       <div
         className={`panel-body${
-          tab === '工作区' || tab === '编码项目' || tab === '多媒体分析' || tab === '技能' ? ' panel-body-split' : ''
+          tab === '工作区' || tab === '编码项目' || tab === '多媒体分析' ? ' panel-body-split' : ''
         }`}
       >
         {message && (
@@ -868,14 +819,10 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
                   }
                   title="点击预览，右键可复制文件名或路径"
                 >
-                  <span className={`artifact-icon artifact-icon-${item.kind || 'text'}`}>
-                    {item.kind === 'video' ? (
-                      <Film size={15} />
-                    ) : item.kind === 'image' ? (
-                      <ImageIcon size={15} />
-                    ) : (
-                      <FileText size={15} />
-                    )}
+                  <span
+                    className={`artifact-icon artifact-icon-${fileIconCategory(item.name || item.path, item.kind)}`}
+                  >
+                    <FileKindIcon name={item.name || item.path} kind={item.kind} size={15} />
                   </span>
                   <div className="artifact-info">
                     <span className="artifact-name" title={item.path}>
@@ -1319,125 +1266,7 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
           </div>
         )}
 
-        {tab === '技能' && (
-          <div className="vsplit" ref={vsplitRef}>
-            <div
-              className={`vsplit-top${skillPreview && splitTop !== null ? ' pinned' : ''}`}
-              ref={splitTopRef}
-              style={skillPreview && splitTop !== null ? { height: splitTop } : undefined}
-            >
-              <div className="panel-block">
-                <div className="artifact-list-head">
-                  <div className="artifact-list-title">
-                    <h4>技能数：{skills.length}</h4>
-                  </div>
-                </div>
-                {loading && <div className="info-line">加载中…</div>}
-                {!loading && skills.length === 0 && (
-                  <div className="info-line">暂无技能，可在 .wdclaude/skills 或包内 skills 目录添加</div>
-                )}
-                {!loading &&
-                  skills.map((item: any, idx: number) => {
-                    const name = String(item?.name || '')
-                    const dir = String(item?.path || '')
-                    const folder = dir.split(/[\\/]/).filter(Boolean).pop() || name
-                    return (
-                      <div
-                        key={`${name}-${idx}`}
-                        className={`artifact-row clickable ${
-                          skillPreview?.name === name ? 'active' : ''
-                        }`}
-                        onClick={() => void openSkill(name, String(item?.file || ''))}
-                        onContextMenu={(event) =>
-                          openCopyMenu(
-                            event,
-                            copyItems(folder, dir, '技能目录名'),
-                          )
-                        }
-                        title={String(item?.description || name)}
-                      >
-                        <span className="artifact-icon">
-                          <Sparkles size={15} />
-                        </span>
-                        <div className="artifact-info">
-                          <span className="artifact-name">{name}</span>
-                          <span className="artifact-path">
-                            {String(item?.summary || item?.description || '')}
-                          </span>
-                        </div>
-                        <div className="artifact-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            title="打开"
-                            onClick={() =>
-                              runAction('打开', () => Rest.artifactOpen(String(item?.file || '')))
-                            }
-                          >
-                            <ExternalLink size={13} />
-                          </button>
-                          <button
-                            title="在资源管理器中定位"
-                            onClick={() =>
-                              runAction('定位', () => Rest.artifactReveal(String(item?.file || '')))
-                            }
-                          >
-                            <FolderOpen size={13} />
-                          </button>
-                          <button
-                            className="artifact-del"
-                            title="删除技能目录（从磁盘移除，不可恢复）"
-                            onClick={() => void deleteSkill(name)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  })}
-              </div>
-            </div>
-            {skillPreview && (
-              <div
-                className={`vsplit-handle${vDragging ? ' active' : ''}`}
-                title="拖动调整列表与预览区的高度"
-                onMouseDown={beginSplitDrag}
-              />
-            )}
-            {(skillPreview || skillMessage) && (
-              <div className="vsplit-bottom">
-                {skillMessage && <div className="badge err">{skillMessage}</div>}
-                {skillPreview && (
-                  <div className="panel-block artifact-preview" ref={previewRef}>
-                    <div className="artifact-preview-head">
-                      <h4>技能：{skillPreview.name}</h4>
-                      <div className="artifact-actions">
-                        <button
-                          title="打开"
-                          onClick={() =>
-                            runAction('打开', () => Rest.artifactOpen(String(skillPreview.path || '')))
-                          }
-                        >
-                          <ExternalLink size={13} />
-                        </button>
-                        <button
-                          title="在资源管理器中定位"
-                          onClick={() =>
-                            runAction('定位', () => Rest.artifactReveal(String(skillPreview.path || '')))
-                          }
-                        >
-                          <FolderOpen size={13} />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="artifact-preview-path">{skillPreview.path}</div>
-                    <pre className="artifact-text">
-                      {skillPreview.content ? String(skillPreview.content) : '暂无内容'}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+
 
         {tab === '记忆' && (
           <div>

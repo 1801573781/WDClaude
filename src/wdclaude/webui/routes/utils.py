@@ -76,9 +76,39 @@ async def list_commands() -> Any:
 
 @router.get("/utils/skills")
 async def list_skills() -> Any:
-    """已安装技能清单（L1 元数据，含目录与 SKILL.md 路径）。"""
+    """已安装技能清单（兼容别名：委托技能服务，返回旧结构）。"""
 
     skills: List[Dict[str, Any]] = []
+    try:
+        service = deps.skills
+        if service is None:
+            from ...skill_center import factory as skill_factory
+
+            service = skill_factory.get_service()
+        if service is not None:
+            data = service.list_cards()
+            for card in data.get("skills") or []:
+                skills.append(
+                    {
+                        "name": card.get("name", ""),
+                        "description": card.get("description", ""),
+                        "summary": card.get("summary", ""),
+                        "path": card.get("path", ""),
+                        "file": card.get("file", ""),
+                        "enabled": card.get("enabled", True),
+                        "source": card.get("source", ""),
+                        "metadata": {
+                            "name": card.get("name", ""),
+                            "description": card.get("description", ""),
+                            "category": card.get("category", ""),
+                            "icon": card.get("icon", ""),
+                        },
+                    }
+                )
+            return ok({"skills": skills, "total": len(skills)})
+    except Exception:  # noqa: BLE001
+        skills = []
+    # 服务不可用时回退到加载器（只读兜底）
     try:
         from ...utility.skill_loader import get_skill_loader  # type: ignore
 
@@ -95,18 +125,12 @@ async def list_skills() -> Any:
             )
     except Exception:  # noqa: BLE001
         skills = []
-    try:
-        from ...utility.skill_summary import attach_skill_summaries  # type: ignore
-
-        skills = attach_skill_summaries(skills)
-    except Exception:  # noqa: BLE001
-        pass
     return ok({"skills": skills, "total": len(skills)})
 
 
 @router.post("/utils/skills/delete")
 async def delete_skill(request: Request) -> Any:
-    """删除指定技能目录。"""
+    """删除指定技能目录（兼容别名：委托技能服务，仅允许删除项目技能）。"""
 
     try:
         body = await request.json()
@@ -115,6 +139,25 @@ async def delete_skill(request: Request) -> Any:
     name = str((body or {}).get("name") or "").strip()
     if not name:
         return error("MISSING_NAME", "缺少技能名称", status=400)
+    service = deps.skills
+    if service is None:
+        try:
+            from ...skill_center import factory as skill_factory
+
+            service = skill_factory.get_service()
+        except Exception:  # noqa: BLE001
+            service = None
+    if service is not None:
+        try:
+            service.delete(name)
+            return ok({"deleted": True, "name": name})
+        except Exception as exc:  # noqa: BLE001
+            from ...skill_center.errors import SkillError
+
+            if isinstance(exc, SkillError):
+                code = "NOT_FOUND" if exc.code == "SKILL_NOT_FOUND" else exc.code
+                return error(code, exc.message, status=exc.status)
+            return error("DELETE_ERROR", f"删除失败：{exc}", status=500)
     try:
         from ...utility.skill_loader import get_skill_loader  # type: ignore
 
