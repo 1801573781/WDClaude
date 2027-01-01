@@ -74,15 +74,25 @@ class StreamInfo:
 
     def to_text(self) -> str:
         """video_info 工具返回的文本概要。"""
-        lines = [
-            f"视频: {self.path}",
-            f"时长: {fmt_ts(self.duration_ms)} ({self.duration_ms} ms), "
-            f"分辨率 {self.width}x{self.height}, 帧率 {self.fps:.2f}"
-            + ("（可变帧率）" if self.vfr else ""),
-            f"音轨: {'有' if self.has_audio else '无'}"
-            + (f"（{self.audio_rate}Hz {self.audio_channels}声道，偏移 {self.audio_offset_ms}ms）"
-               if self.has_audio else ""),
-        ]
+        has_video = self.video_stream_index is not None and self.width > 0 and self.height > 0
+        if has_video:
+            lines = [
+                f"视频: {self.path}",
+                f"时长: {fmt_ts(self.duration_ms)} ({self.duration_ms} ms), "
+                f"分辨率 {self.width}x{self.height}, 帧率 {self.fps:.2f}"
+                + ("（可变帧率）" if self.vfr else ""),
+                f"音轨: {'有' if self.has_audio else '无'}"
+                + (f"（{self.audio_rate}Hz {self.audio_channels}声道，偏移 {self.audio_offset_ms}ms）"
+                   if self.has_audio else ""),
+            ]
+        else:
+            lines = [
+                f"音频: {self.path}",
+                f"时长: {fmt_ts(self.duration_ms)} ({self.duration_ms} ms)",
+                f"音频流: {'有' if self.has_audio else '无'}"
+                + (f"（{self.audio_rate}Hz {self.audio_channels}声道）" if self.has_audio else "")
+                + "；纯音频输入，无画面证据",
+            ]
         return "\n".join(lines)
 
 

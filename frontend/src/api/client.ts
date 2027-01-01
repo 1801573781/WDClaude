@@ -129,6 +129,7 @@ export const Rest = {
 
   commands: () => apiGet<{ commands: string[]; total: number }>('/api/utils/commands'),
   skills: () => apiGet<{ skills: any[]; total: number }>('/api/utils/skills'),
+  deleteSkill: (name: string) => apiPost('/api/utils/skills/delete', { name }),
   config: () => apiGet<{ config: any }>('/api/utils/config'),
 
   projectTree: (path = '', depth = 3) =>

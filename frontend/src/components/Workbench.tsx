@@ -10,20 +10,23 @@ import {
   Folder,
   FolderOpen,
   Image as ImageIcon,
+  PanelRightClose,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react'
 import { Rest } from '../api/client'
 import { useSessionStore } from '../stores/sessionStore'
 import CopyMenu, { type CopyMenuItem, type CopyMenuState } from './CopyMenu'
 
-const TABS = ['工作区', '编码项目', '视频分析', '记忆', 'Token'] as const
+const TABS = ['工作区', '编码项目', '多媒体分析', '技能', '记忆', 'Token'] as const
 type Tab = (typeof TABS)[number]
 
 const TAB_HINT: Record<Tab, string> = {
   工作区: '本次会话生成的文件（图片/视频/文档），可切换「文件列表」或「目录结构」查看，点击文件即可预览内容',
   编码项目: '编码项目目录树，点击文件即可预览内容',
-  视频分析: '视频处理中间文件（音轨、分句、转写、关键帧、变化事件、对齐信息）',
+  多媒体分析: '音视频处理中间文件（音轨、分句、转写、关键帧、变化事件、对齐信息）',
+  技能: '当前已安装的所有技能，点击技能即可查看完整说明；支持打开或定位技能文件',
   记忆: '跨会话的长期记忆概览与条目',
   Token: '本会话的 Token 消耗统计',
 }
@@ -355,9 +358,10 @@ interface Props {
   currentId: string | null
   tokens: any
   width?: number
+  onCollapse?: () => void
 }
 
-export default function Workbench({ artifacts, currentId, tokens, width }: Props) {
+export default function Workbench({ artifacts, currentId, tokens, width, onCollapse }: Props) {
   const [tab, setTab] = useState<Tab>('工作区')
   // 查看方式：文件列表 / 目录结构（二者只能选一）
   const [viewMode, setViewMode] = useState<ViewMode>('list')
@@ -375,6 +379,9 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
   const [videoRoot, setVideoRoot] = useState('')
   const [videoTaskKey, setVideoTaskKey] = useState('')
   const [videoTree, setVideoTree] = useState<any>(null)
+  const [skills, setSkills] = useState<any[]>([])
+  const [skillPreview, setSkillPreview] = useState<any>(null)
+  const [skillMessage, setSkillMessage] = useState('')
   const [showAllSessions, setShowAllSessions] = useState(false)
   const [recallQuery, setRecallQuery] = useState('')
   const [recallResult, setRecallResult] = useState<any>(null)
@@ -563,6 +570,10 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
       setPreviewMessage('')
       return
     }
+    if (target === '技能') {
+      setSkillPreview(null)
+      setSkillMessage('')
+    }
     setLoading(true)
     try {
       if (target === '记忆') {
@@ -573,11 +584,15 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
         setData({ stats, entries: Array.isArray(entries?.entries) ? entries.entries : [] })
       } else if (target === '编码项目') {
         setData(await Rest.projectTree('', 3))
-      } else if (target === '视频分析') {
+      } else if (target === '多媒体分析') {
         const res = await Rest.videoAnalysisSessions()
         setVideoRoot(String(res?.root || ''))
         setVideoSessions(Array.isArray(res?.sessions) ? res.sessions : [])
         setData({ ok: true })
+      } else if (target === '技能') {
+        const res = await Rest.skills()
+        setSkills(Array.isArray(res?.skills) ? res.skills : [])
+        setData({ total: Number(res?.total || 0) })
       } else if (target === 'Token') {
         setData(tokens || (currentId ? await Rest.tokens(currentId) : null))
       }
@@ -607,6 +622,37 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
     }
   }
 
+  const openSkill = async (name: string, file: string) => {
+    if (!file) return
+    setSkillMessage('')
+    if (skillPreview && skillPreview.name === name) {
+      setSkillPreview(null)
+      return
+    }
+    try {
+      const data = await Rest.artifactPreview(file)
+      setSkillPreview({ name, ...data })
+    } catch (error: any) {
+      setSkillPreview(null)
+      setSkillMessage(error?.message || '读取失败')
+    }
+  }
+
+  const deleteSkill = async (name: string) => {
+    if (!name) return
+    if (!window.confirm(`删除技能「${name}」及其整个技能目录？该操作会从磁盘移除技能文件，不可恢复。`)) return
+    try {
+      await Rest.deleteSkill(name)
+      if (skillPreview?.name === name) setSkillPreview(null)
+      const res = await Rest.skills()
+      setSkills(Array.isArray(res?.skills) ? res.skills : [])
+      setData({ total: Number(res?.total || 0) })
+      notify('已删除技能', true)
+    } catch (error: any) {
+      notify(error?.message || '删除失败', false)
+    }
+  }
+
   const openVideoTask = async (convId: string, task: string) => {
     const key = `${convId}/${task}`
     if (videoTaskKey === key) {
@@ -628,7 +674,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
   }
 
   const deleteVideoTask = async (convId: string, task: string, video: string) => {
-    if (!window.confirm(`删除视频任务「${video || task}」的中间文件？`)) return
+    if (!window.confirm(`删除多媒体任务「${video || task}」的中间文件？`)) return
     try {
       await Rest.videoAnalysisDelete(convId, task)
       if (videoTaskKey === `${convId}/${task}`) {
@@ -639,7 +685,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
       const res = await Rest.videoAnalysisSessions()
       setVideoRoot(String(res?.root || ''))
       setVideoSessions(Array.isArray(res?.sessions) ? res.sessions : [])
-      notify('已删除视频任务', true)
+      notify('已删除多媒体任务', true)
     } catch (error: any) {
       notify(error?.message || '删除失败', false)
     }
@@ -700,7 +746,18 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
 
   return (
     <div className="workbench" style={width ? { width } : undefined} data-pane="workbench">
-      <div className="workbench-head">工作台</div>
+      <div className="workbench-head">
+        {onCollapse && (
+          <button
+            className="ghost workbench-collapse"
+            title="收起工作台"
+            onClick={onCollapse}
+          >
+            <PanelRightClose size={15} />
+          </button>
+        )}
+        <span>工作台</span>
+      </div>
       <div className="tabs">
         {TABS.map((item) => (
           <div
@@ -723,7 +780,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
       </div>
       <div
         className={`panel-body${
-          tab === '工作区' || tab === '编码项目' || tab === '视频分析' ? ' panel-body-split' : ''
+          tab === '工作区' || tab === '编码项目' || tab === '多媒体分析' || tab === '技能' ? ' panel-body-split' : ''
         }`}
       >
         {message && (
@@ -1036,7 +1093,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
           </div>
         )}
 
-        {tab === '视频分析' && (
+        {tab === '多媒体分析' && (
           <div className="vsplit" ref={videoSplitRef}>
             <div
               className={`vsplit-top video-split-top${
@@ -1051,7 +1108,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
             >
               <div className="panel-block">
                 <div className="artifact-list-head">
-                  <h4>视频任务</h4>
+                  <h4>多媒体任务</h4>
                   <button
                     className="artifact-clear"
                     title={videoRoot ? `目录：${videoRoot}` : '切换会话范围'}
@@ -1062,7 +1119,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
                 </div>
                 {loading && <div className="info-line">加载中…</div>}
                 {!loading && videoSessions.length === 0 && (
-                  <div className="info-line">暂无视频分析记录，处理视频/录屏后会显示在这里</div>
+                  <div className="info-line">暂无多媒体分析记录，处理视频/录屏/音频后会显示在这里</div>
                 )}
                 {videoSessions
                   .filter((s: any) => showAllSessions || s.id === currentId)
@@ -1072,7 +1129,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
                         {s.title || s.id}
                       </div>
                       {(s.tasks || []).length === 0 && (
-                        <div className="info-line">暂无视频任务</div>
+                        <div className="info-line">暂无多媒体任务</div>
                       )}
                       {(s.tasks || []).map((t: any) => (
                         <div
@@ -1087,6 +1144,7 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
                             <span className="video-task-name">
                               第 {t.seq || '?'} 次 · {t.video || t.task}
                             </span>
+                            <span className="badge">{t.media_kind === 'audio' ? '音频' : '视频'}</span>
                             <span
                               className={`badge ${
                                 t.status === 'ok'
@@ -1254,6 +1312,126 @@ export default function Workbench({ artifacts, currentId, tokens, width }: Props
                           : '该文件不支持文本预览，可点击「打开」查看'}
                       </pre>
                     )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === '技能' && (
+          <div className="vsplit" ref={vsplitRef}>
+            <div
+              className={`vsplit-top${skillPreview && splitTop !== null ? ' pinned' : ''}`}
+              ref={splitTopRef}
+              style={skillPreview && splitTop !== null ? { height: splitTop } : undefined}
+            >
+              <div className="panel-block">
+                <div className="artifact-list-head">
+                  <div className="artifact-list-title">
+                    <h4>技能数：{skills.length}</h4>
+                  </div>
+                </div>
+                {loading && <div className="info-line">加载中…</div>}
+                {!loading && skills.length === 0 && (
+                  <div className="info-line">暂无技能，可在 .wdclaude/skills 或包内 skills 目录添加</div>
+                )}
+                {!loading &&
+                  skills.map((item: any, idx: number) => {
+                    const name = String(item?.name || '')
+                    const dir = String(item?.path || '')
+                    const folder = dir.split(/[\\/]/).filter(Boolean).pop() || name
+                    return (
+                      <div
+                        key={`${name}-${idx}`}
+                        className={`artifact-row clickable ${
+                          skillPreview?.name === name ? 'active' : ''
+                        }`}
+                        onClick={() => void openSkill(name, String(item?.file || ''))}
+                        onContextMenu={(event) =>
+                          openCopyMenu(
+                            event,
+                            copyItems(folder, dir, '技能目录名'),
+                          )
+                        }
+                        title={String(item?.description || name)}
+                      >
+                        <span className="artifact-icon">
+                          <Sparkles size={15} />
+                        </span>
+                        <div className="artifact-info">
+                          <span className="artifact-name">{name}</span>
+                          <span className="artifact-path">
+                            {String(item?.summary || item?.description || '')}
+                          </span>
+                        </div>
+                        <div className="artifact-actions" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            title="打开"
+                            onClick={() =>
+                              runAction('打开', () => Rest.artifactOpen(String(item?.file || '')))
+                            }
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                          <button
+                            title="在资源管理器中定位"
+                            onClick={() =>
+                              runAction('定位', () => Rest.artifactReveal(String(item?.file || '')))
+                            }
+                          >
+                            <FolderOpen size={13} />
+                          </button>
+                          <button
+                            className="artifact-del"
+                            title="删除技能目录（从磁盘移除，不可恢复）"
+                            onClick={() => void deleteSkill(name)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+              </div>
+            </div>
+            {skillPreview && (
+              <div
+                className={`vsplit-handle${vDragging ? ' active' : ''}`}
+                title="拖动调整列表与预览区的高度"
+                onMouseDown={beginSplitDrag}
+              />
+            )}
+            {(skillPreview || skillMessage) && (
+              <div className="vsplit-bottom">
+                {skillMessage && <div className="badge err">{skillMessage}</div>}
+                {skillPreview && (
+                  <div className="panel-block artifact-preview" ref={previewRef}>
+                    <div className="artifact-preview-head">
+                      <h4>技能：{skillPreview.name}</h4>
+                      <div className="artifact-actions">
+                        <button
+                          title="打开"
+                          onClick={() =>
+                            runAction('打开', () => Rest.artifactOpen(String(skillPreview.path || '')))
+                          }
+                        >
+                          <ExternalLink size={13} />
+                        </button>
+                        <button
+                          title="在资源管理器中定位"
+                          onClick={() =>
+                            runAction('定位', () => Rest.artifactReveal(String(skillPreview.path || '')))
+                          }
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="artifact-preview-path">{skillPreview.path}</div>
+                    <pre className="artifact-text">
+                      {skillPreview.content ? String(skillPreview.content) : '暂无内容'}
+                    </pre>
                   </div>
                 )}
               </div>

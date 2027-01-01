@@ -648,6 +648,16 @@ textarea:focus {
   color: var(--accent-ink);
 }
 
+/* 展开工作台按钮（工作台收起时显示在顶栏）：参考侧边栏收起按钮，小图标样式 */
+.chat-header .workbench-toggle {
+  padding: 4px;
+  color: var(--text-faint);
+}
+
+.chat-header .workbench-toggle:hover {
+  color: var(--text);
+}
+
 .step-time {
   font-size: 11px;
   color: var(--text-faint);
@@ -2293,9 +2303,21 @@ textarea:focus {
 }
 
 .workbench-head {
-  padding: 12px 14px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 4px;
   font-weight: 600;
   font-size: 13px;
+}
+
+.workbench-collapse {
+  padding: 4px;
+  color: var(--text-faint);
+}
+
+.workbench-collapse:hover {
+  color: var(--text);
 }
 
 .tabs {

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowUp, FileText, Loader2, Paperclip, Square, Video, X } from 'lucide-react'
+import { ArrowUp, FileText, Loader2, Mic, Paperclip, Square, Video, X } from 'lucide-react'
 import { Rest } from '../api/client'
 import {
   getRecorderSnapshot,
   setRecordingCompletedHandler,
+  startAudioRecording,
   startScreenRecording,
-  stopScreenRecording,
+  stopRecording,
   subscribeRecorder,
 } from '../lib/screenRecorder'
 
@@ -25,11 +26,13 @@ interface Attachment {
   displayName: string
   path: string
   size: number
-  kind: 'image' | 'other'
+  kind: 'image' | 'audio' | 'other'
 }
 
 const DEFAULT_PLACEHOLDER = '给 WDClaude 发送消息，Enter 发送，Shift+Enter 换行，输入 / 调用命令'
 const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
+const VIDEO_NAME_RE = /\.(webm|mp4|mov|mkv)$/i
+const AUDIO_NAME_RE = /\.(wav|mp3|m4a|flac|ogg|weba)$/i
 
 /** 同名附件统一编号：只有一个时保持原名，出现多个同名文件时按 image1.png、image2.png … 区分展示。 */
 function renumberDisplayNames(items: Attachment[]): Attachment[] {
@@ -99,18 +102,18 @@ export default function Composer({
     if (!files) return
     const list = Array.from(files).filter((f) => f && f.name)
     if (list.length === 0) return
-    // 录屏文件是「视频生成」管线产物，提示语用「正在生成中」而不是「正在上传」
-    const isVideo = list.every((f) => /\.(webm|mp4|mov|mkv)$/i.test(f.name))
+    // 录屏/录音文件进入音视频处理管线，提示语用「正在生成中」而不是「正在上传」
+    const isMedia = list.every((f) => VIDEO_NAME_RE.test(f.name) || AUDIO_NAME_RE.test(f.name))
     setUploading(
-      isVideo
+      isMedia
         ? list.length === 1
           ? list[0].name
-          : `${list.length} 个视频`
+          : `${list.length} 个媒体文件`
         : list.length === 1
           ? list[0].name
           : `${list.length} 个文件`,
     )
-    setUploadingLabel(isVideo ? '正在生成中' : '上传中')
+    setUploadingLabel(isMedia ? '正在生成中' : '上传中')
     const added: Attachment[] = []
     const failures: string[] = []
     for (const file of list) {
@@ -123,7 +126,7 @@ export default function Composer({
           displayName: name,
           path: result.path,
           size: result.size,
-          kind: IMAGE_NAME_RE.test(name) ? 'image' : 'other',
+          kind: IMAGE_NAME_RE.test(name) ? 'image' : AUDIO_NAME_RE.test(name) ? 'audio' : 'other',
         })
       } catch (error: any) {
         failures.push(`${file.name}：${error?.message || '上传失败'}`)
@@ -333,7 +336,7 @@ export default function Composer({
                     />
                   ) : (
                     <span className="attach-icon">
-                      <FileText size={18} />
+                      {item.kind === 'audio' ? <Mic size={18} /> : <FileText size={18} />}
                     </span>
                   )}
                   <span className="attach-meta">
@@ -393,22 +396,35 @@ export default function Composer({
             {recording ? (
               <button
                 className="icon-btn rec-stop-btn"
-                title="停止录屏"
-                onClick={stopScreenRecording}
+                title={rec.mode === 'audio' ? '停止录音' : '停止录屏'}
+                onClick={stopRecording}
               >
                 <Square size={12} fill="currentColor" />
-                <span className="rec-stop-text">停止录屏</span>
+                <span className="rec-stop-text">{rec.mode === 'audio' ? '停止录音' : '停止录屏'}</span>
               </button>
             ) : (
-              <button
-                className="icon-btn attach-btn"
-                title="录制屏幕（可选整个屏幕/窗口，可带人声）"
-                onClick={() => void startScreenRecording()}
-              >
-                <Video size={16} />
-              </button>
+              <>
+                <button
+                  className="icon-btn attach-btn"
+                  title="录制屏幕（可选整个屏幕/窗口，可带人声）"
+                  onClick={() => void startScreenRecording()}
+                >
+                  <Video size={16} />
+                </button>
+                <button
+                  className="icon-btn attach-btn"
+                  title="录制音频（仅录音，不录屏）"
+                  onClick={() => void startAudioRecording()}
+                >
+                  <Mic size={16} />
+                </button>
+              </>
             )}
-            {recording && <span className="composer-uploading">录屏中：{recSeconds}秒</span>}
+            {recording && (
+              <span className="composer-uploading">
+                {rec.mode === 'audio' ? '录音中' : '录屏中'}：{recSeconds}秒
+              </span>
+            )}
             {uploading && (
               <span className="composer-uploading">
                 {uploadingLabel}

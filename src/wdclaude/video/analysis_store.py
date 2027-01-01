@@ -502,11 +502,15 @@ def _task_summary(task_dir: Path) -> Dict[str, Any]:
         seq = 0
     summary = ""
     if counts:
-        summary = (
-            f"{int(counts.get('utterances', 0) or 0)} 句语音，"
-            f"{int(counts.get('frames', 0) or 0)} 个关键帧，"
-            f"{int(counts.get('events', 0) or 0)} 个变化事件"
-        )
+        media_kind = str(meta.get("media_kind") or "video")
+        if media_kind == "audio":
+            summary = f"{int(counts.get('utterances', 0) or 0)} 句语音，音频"
+        else:
+            summary = (
+                f"{int(counts.get('utterances', 0) or 0)} 句语音，"
+                f"{int(counts.get('frames', 0) or 0)} 个关键帧，"
+                f"{int(counts.get('events', 0) or 0)} 个变化事件"
+            )
     return {
         "task": task_dir.name,
         "seq": seq,
@@ -520,6 +524,7 @@ def _task_summary(task_dir: Path) -> Dict[str, Any]:
         "started_at": str(meta.get("started_at") or ""),
         "finished_at": str(meta.get("finished_at") or ""),
         "mtime": mtime,
+        "media_kind": str(meta.get("media_kind") or "video"),
         "has_audio": bool(meta.get("has_audio", False)),
         "counts": counts,
     }

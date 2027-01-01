@@ -69,6 +69,16 @@ class VisionFatalError(RuntimeError):
     """
 
 
+class VisionInputError(RuntimeError):
+    """视觉提供方判定「输入本身有问题」（HTTP 400 且错误信息指向图片格式/解析）。
+
+    典型现场：把视频/损坏文件当图片传给视觉模型，提供方返回
+    400「图片输入格式/解析错误」。这属于一次调用的参数错误，不是会话级
+    故障——不能按 D8 fail-fast 终止整轮任务，应由工具层回报成可读文本，
+    让主模型换正确素材重试（与 [BLOCKED] 处理口径一致）。
+    """
+
+
 @dataclass
 class MlmRoute:
     """main_mlm 两级路由解析结果（10.2）。"""
@@ -227,10 +237,34 @@ class VisionClient:
             except VisionFatalError:
                 raise
             except Exception as exc:
+                # 提供方返回 400（输入本身不被接受，如「图片输入格式/解析错误」）：
+                # 这是本次素材的问题，重试只会重复同一个 400。抛出非致命的
+                # VisionInputError，由工具层转成可读结果；若调用方未处理，仍
+                # 会被上层兜底成 VisionFatalError（保持 fail-fast 语义不变）。
+                if self._is_bad_input_error(exc):
+                    raise VisionInputError(
+                        f"视觉模型拒绝本次输入（provider={self.route.provider}, "
+                        f"model={self.route.model_name}）: {exc}"
+                    ) from exc
                 last_error = exc
         raise VisionFatalError(
             f"视觉模型调用失败（已重试 {retries} 次，provider="
             f"{self.route.provider}, model={self.route.model_name}）: {last_error}"
+        )
+
+    @staticmethod
+    def _is_bad_input_error(exc: Exception) -> bool:
+        """判断是否为「输入不被接受」类错误（HTTP 400 + 图片格式/解析线索）。"""
+        status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+        text = str(exc).lower()
+        if status not in (400, 415, 422) and "400" not in text:
+            return False
+        return any(
+            kw in text
+            for kw in (
+                "图片", "解析", "image", "format", "decode", "unsupported",
+                "invalid", "corrupt",
+            )
         )
 
     # ------------------------------------------------------------------

@@ -114,6 +114,7 @@ class VideoEvidence:
     frames: list[EvidenceFrame] = field(default_factory=list)
     events: list[EvidenceEvent] = field(default_factory=list)
     work_dir: str = ""
+    media_kind: str = "video"
     has_audio: bool = False
     asr_error: str = ""
     duration_ms: int = 0
@@ -123,6 +124,7 @@ class VideoEvidence:
         return {
             "source": self.source,
             "duration_ms": self.duration_ms,
+            "media_kind": self.media_kind,
             "has_audio": self.has_audio,
             "work_dir": self.work_dir,
             "frames": [f.to_dict() for f in self.frames],
@@ -251,6 +253,7 @@ def _finalize_task_dir(task_dir: Path, ev: VideoEvidence, global_cfg, conversati
     write_json(task_dir / "events.json", events_list)
     timeline = {
         "origin": "video_first_frame_pts = 0ms",
+        "media_kind": ev.media_kind,
         "duration_ms": info.duration_ms,
         "width": info.width,
         "height": info.height,
@@ -289,6 +292,7 @@ def _finalize_task_dir(task_dir: Path, ev: VideoEvidence, global_cfg, conversati
             "task": task_dir.name,
             "conversation_id": conversation_id,
             "status": status,
+            "media_kind": ev.media_kind,
             "asr_error": ev.asr_error or "",
             "has_audio": bool(ev.has_audio),
             "duration_ms": int(ev.duration_ms or info.duration_ms or 0),
@@ -338,6 +342,8 @@ def build_evidence(
 
     _progress("读取视频信息", 0.02)
     info = probe(src)
+    has_video = info.video_stream_index is not None and info.width > 0 and info.height > 0
+    media_kind = "video" if has_video else "audio"
 
     conversation = str(conversation_id or "").strip() or "cli_default"
     task_dir = None
@@ -369,6 +375,7 @@ def build_evidence(
         source=str(src).replace("\\", "/"),
         stream=info,
         work_dir=str(work).replace("\\", "/"),
+        media_kind=media_kind,
         has_audio=info.has_audio,
         duration_ms=info.duration_ms,
     )
@@ -397,29 +404,32 @@ def build_evidence(
         )
 
     # ---------- 第三层：画面（先抽帧，后面与语音配对） ----------
-    frames_cfg = _cfg(cfg, "frames")
-    _progress("分析画面变化", 0.1)
     scan = None
-    try:
-        from wdclaude.video.frames import scan_frames
+    if has_video:
+        frames_cfg = _cfg(cfg, "frames")
+        _progress("分析画面变化", 0.1)
+        try:
+            from wdclaude.video.frames import scan_frames
 
-        scan = scan_frames(
-            src,
-            frames_dir,
-            dedup_threshold=float(_cfg(frames_cfg, "dedup_threshold", 0.98) or 0.98),
-            scene_threshold=float(_cfg(frames_cfg, "scene_threshold", 0.35) or 0.35),
-            change_bbox_min_area=int(_cfg(frames_cfg, "change_bbox_min_area", 400) or 400),
-            max_frames=int(_cfg(cfg, "max_scan_frames", 160) or 160),
-            max_static_interval_ms=int(_cfg(cfg, "max_static_interval_ms", 2000) or 2000),
-            frame_width=int(_cfg(_cfg(cfg, "inject"), "frame_width", 1280) or 1280),
-            frame_height=int(_cfg(_cfg(cfg, "inject"), "frame_height", 720) or 720),
-            jpeg_quality=int(_cfg(_cfg(cfg, "inject"), "jpeg_quality", 80) or 80),
-            on_progress=lambda p: _progress("分析画面变化", 0.1 + 0.3 * float(p)),
-            check_interrupt=_interrupted,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(f"抽帧失败: {exc}")
-        scan = None
+            scan = scan_frames(
+                src,
+                frames_dir,
+                dedup_threshold=float(_cfg(frames_cfg, "dedup_threshold", 0.98) or 0.98),
+                scene_threshold=float(_cfg(frames_cfg, "scene_threshold", 0.35) or 0.35),
+                change_bbox_min_area=int(_cfg(frames_cfg, "change_bbox_min_area", 400) or 400),
+                max_frames=int(_cfg(cfg, "max_scan_frames", 160) or 160),
+                max_static_interval_ms=int(_cfg(cfg, "max_static_interval_ms", 2000) or 2000),
+                frame_width=int(_cfg(_cfg(cfg, "inject"), "frame_width", 1280) or 1280),
+                frame_height=int(_cfg(_cfg(cfg, "inject"), "frame_height", 720) or 720),
+                jpeg_quality=int(_cfg(_cfg(cfg, "inject"), "jpeg_quality", 80) or 80),
+                on_progress=lambda p: _progress("分析画面变化", 0.1 + 0.3 * float(p)),
+                check_interrupt=_interrupted,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"抽帧失败: {exc}")
+            scan = None
+    else:
+        _progress("准备音频", 0.1)
 
     if scan is not None:
         ev.frames = [EvidenceFrame(id=f.id, t_ms=f.t_ms, path=f.path, width=f.width, height=f.height) for f in scan.frames]
@@ -490,7 +500,7 @@ def build_evidence(
         win1 = t1 + after_ms
         frames = _pick_frames_in_window(ev.frames, win0, win1, min_frames)
         events = [e for e in ev.events if win0 <= e.t_ms <= win1]
-        low_conf = len(frames) == 0 and len(events) == 0
+        low_conf = bool(has_video) and len(frames) == 0 and len(events) == 0
         utterances.append(
             UtteranceEvidence(
                 index=idx, text=text, t0_ms=t0, t1_ms=t1,
@@ -526,7 +536,10 @@ def build_evidence(
 
 
 def _evidence_summary(ev: VideoEvidence) -> str:
-    parts = [f"{len(ev.utterances)} 句语音", f"{len(ev.frames)} 个关键帧", f"{len(ev.events)} 个变化事件"]
+    if ev.media_kind == "audio":
+        parts = [f"{len(ev.utterances)} 句语音", "纯音频输入"]
+    else:
+        parts = [f"{len(ev.utterances)} 句语音", f"{len(ev.frames)} 个关键帧", f"{len(ev.events)} 个变化事件"]
     if ev.asr_error:
         parts.append(f"ASR 失败（{ev.asr_error[:60]}）")
     if not ev.has_audio:
@@ -543,11 +556,14 @@ def _fmt_bbox(bbox) -> str:
 
 def _evidence_text_listing(ev: VideoEvidence, *, max_items: int = 40) -> str:
     """构造给主模型的证据清单文本（逐句转写 + 帧号 + 事件摘要 + 锚点）。"""
+    packet_title = "音频证据包" if ev.media_kind == "audio" else "视频证据包"
     lines = [
-        f"[视频证据包] {ev.source}",
+        f"[{packet_title}] {ev.source}",
         ev.stream.to_text(),
         f"[证据概要] {ev.summary}",
     ]
+    if ev.media_kind == "audio":
+        lines.append("[说明] 纯音频输入，无画面证据；请按逐句转写理解语音内容。")
     if ev.asr_error:
         lines.append(f"[ASR 失败] {ev.asr_error[:300]}；以下仅画面证据与用户文字可用。")
     if not ev.has_audio:
@@ -637,6 +653,8 @@ def build_native_b_message(
     结构与现有 _run_native_injection 一致：{"role":"user","content":[text, images...]}
     """
     listing = _evidence_text_listing(ev)
+    if ev.media_kind == "audio":
+        return {"role": "user", "content": listing}, "无帧", []
     frames = select_injection_frames(ev, max_frames=max(1, int(max_frames_per_turn)))
     parts: list[dict] = [{"type": "text", "text": listing}]
     used: list[str] = []
@@ -671,6 +689,7 @@ def evidence_from_dict(data: dict) -> VideoEvidence:
         source=str(data.get("source") or ""),
         stream=info,
         work_dir=str(data.get("work_dir") or ""),
+        media_kind=str(data.get("media_kind") or "video"),
         has_audio=bool(data.get("has_audio")),
         duration_ms=int(data.get("duration_ms") or info.duration_ms),
         summary=str(data.get("summary") or ""),

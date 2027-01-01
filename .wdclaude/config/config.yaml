@@ -27,6 +27,7 @@ context_compression:
   summary_temperature: 0.1
   summary_timeout: 120
   tool_result_truncate_lines: 20 # 历史工具结果保留的行数
+  keep_recent_messages: 6        # 最近 N 条消息原样保留（更早的工具结果才截断）
   file_view_large_threshold: 50  # file_view 结果超过该行数即截断
   fallback_token_estimation: true
 
@@ -131,7 +132,7 @@ media_gen:
 video:
   enabled: true
   extensions: [".mp4", ".mkv", ".webm", ".mov"]
-  audio_extensions: [".wav", ".mp3", ".m4a", ".flac", ".ogg"]
+  audio_extensions: [".wav", ".mp3", ".m4a", ".flac", ".ogg", ".weba"]
   keep_source: true               # 不担心隐私：默认保留原视频与帧
   max_store_mb: 2048              # 原视频+抽帧+WAV 落盘配额，超出按最旧清理
   vad_merge_gap_ms: 1200          # VAD 静音切分阈值

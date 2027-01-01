@@ -1,6 +1,7 @@
 """Skill Loader - 渐进式加载 Skill 的三层实现 (L1/L2/L3)"""
 
 import re
+import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -47,7 +48,9 @@ class SkillLoader:
                 if metadata and "name" in metadata:
                     result.append({
                         "name": metadata["name"],
-                        "description": metadata.get("description") or f"Skill: {metadata['name']}"
+                        "description": metadata.get("description") or f"Skill: {metadata['name']}",
+                        "path": str(skill_dir).replace("\\", "/"),
+                        "file": str(skill_md).replace("\\", "/"),
                     })
             except Exception:
                 continue
@@ -170,6 +173,34 @@ class SkillLoader:
     def get_metadata(self) -> List[Dict[str, str]]:
         """L1: 返回所有 Skill 的元数据列表 [{"name": ..., "description": ...}, ...]"""
         return self._scan()
+
+    def invalidate_cache(self) -> None:
+        """清空元数据与正文缓存，便于技能目录变更后立即重新扫描。"""
+        self._metadata_cache = None
+        self._full_content_cache.clear()
+
+    def delete_skill(self, skill_name: str) -> bool:
+        """删除指定技能目录（仅允许删除当前技能根下的顶层目录）。"""
+        target_entry = None
+        for meta in self._scan():
+            if meta.get("name") == skill_name:
+                target_entry = meta
+                break
+        if not target_entry or not target_entry.get("path"):
+            return False
+        root = self._skill_root.resolve()
+        try:
+            target = Path(target_entry["path"]).resolve()
+        except Exception:
+            return False
+        if target.parent != root or not target.exists() or not target.is_dir():
+            return False
+        try:
+            shutil.rmtree(target)
+        except OSError:
+            return False
+        self.invalidate_cache()
+        return True
 
 
     def list_names(self) -> List[str]:

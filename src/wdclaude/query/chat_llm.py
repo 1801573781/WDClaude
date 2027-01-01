@@ -133,6 +133,26 @@ def set_context(query: str = "", turn: str = ""):
     _context_turn = turn
 
 
+def _effective_context_window() -> int:
+    """返回主模型的真实上下文窗口（输入+输出合计）。
+
+    优先级：provider 节点上的 context_window_tokens → config.yaml 的
+    model_chat.context_window_tokens → 128000 兜底。
+    """
+    win = 0
+    try:
+        pcfg = _resolve_provider_cfg(model_provider)
+        win = int(getattr(pcfg, "context_window_tokens", 0) or 0) if pcfg else 0
+    except Exception:  # noqa: BLE001
+        win = 0
+    if win <= 0:
+        try:
+            win = int(getattr(global_cfg.model_chat, "context_window_tokens", 0) or 0)
+        except Exception:  # noqa: BLE001
+            win = 0
+    return win or 128000
+
+
 def chat_with_retry(api_messages):
     """调用 stream_chat，若因 max_tokens 不足被截断则自动翻倍重试
     返回 (content: str, is_truncated: bool, reasoning_content: str, usage: dict|None)"""
@@ -147,7 +167,20 @@ def chat_with_retry(api_messages):
     max_retries = global_cfg.model_chat.max_retries
     max_tokens_limit = global_cfg.model_chat.max_tokens_limit
 
-    max_tokens = initial_max_tokens
+    # max_tokens 与 prompt 抢同一个上下文窗口：必须先按「窗口 - 本轮 prompt」
+    # 收窄输出预算，否则 prompt 只占 40% 也可能被 90k 的最大输出额度挤爆。
+    window = _effective_context_window()
+    allowed_max = initial_max_tokens
+    try:
+        from wdclaude.memory_ex.context_compressor import _estimate_messages_tokens
+
+        prompt_est = _estimate_messages_tokens(api_messages)
+    except Exception:  # noqa: BLE001
+        prompt_est = 0
+    if window > 0:
+        remaining = window - int(prompt_est) - 1024
+        allowed_max = max(1024, min(initial_max_tokens, remaining))
+    max_tokens = allowed_max
     accumulated_usage = None
 
     for attempt in range(max_retries + 1):  # +1 包含首次请求
@@ -176,6 +209,10 @@ def chat_with_retry(api_messages):
 
         next_tokens = max_tokens * 2
         if next_tokens > max_tokens_limit:
+            return ai_response, is_truncated, reasoning, accumulated_usage
+        # 翻倍后仍不得超过「窗口 - prompt」的剩余空间
+        next_tokens = min(next_tokens, allowed_max)
+        if next_tokens <= max_tokens:
             return ai_response, is_truncated, reasoning, accumulated_usage
 
         max_tokens = next_tokens

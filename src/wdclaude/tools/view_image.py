@@ -53,8 +53,13 @@ from wdclaude.vision.image_processor import (
 from wdclaude.paths import paths
 from wdclaude.vision.lifecycle import build_native_tool_result
 from wdclaude.vision.media_types import MediaRegistry
-from wdclaude.vision.remote_fetch import RemoteFetchError, is_remote_url, materialize
-from wdclaude.vision.vision_client import VisionClient, VisionFatalError
+from wdclaude.vision.remote_fetch import (
+    RemoteFetchError,
+    detect_image_format,
+    is_remote_url,
+    materialize,
+)
+from wdclaude.vision.vision_client import VisionClient, VisionFatalError, VisionInputError
 from wdclaude.vision.vision_extractor import VisionExtractor
 
 TOOL_NAME = "view_image"
@@ -167,6 +172,27 @@ class ViewImageTool:
                 return self._text_result(f"[view_image] 图像文件不存在: {src}")
         normalized = str(src).replace("\\", "/")
 
+        # 魔数校验：非图像文件（典型误用是把视频路径传给 view_image）绝不能送去
+        # 视觉模型——提供方只会返回含糊的「图片输入格式/解析错误」400，并被当作
+        # 致命错误终止整轮任务。这里提前拦截，返回主模型可自行纠正的工具文本。
+        try:
+            with open(src, "rb") as _fp:
+                _head = _fp.read(32)
+        except OSError as exc:
+            return self._text_result(f"[view_image] 读取图像失败: {src} ({exc})")
+        if detect_image_format(_head) is None:
+            _suffix = src.suffix.lower() or "(无扩展名)"
+            _hint = ""
+            if _suffix in (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"):
+                _hint = (
+                    "该文件是视频，不能按图片读取：请用 video_info 查看流信息，"
+                    "或用 video_grab path=... t=秒 抽取指定时刻画面后再对帧图调用 view_image。"
+                )
+            return self._text_result(
+                f"[view_image] 不是可识别的图像文件（仅支持 PNG/JPEG/GIF/WebP/BMP，"
+                f"当前扩展名 {_suffix}）: {src}。{_hint}"
+            )
+
         # region 解析（6.2）：归一化坐标优先，语义描述经视觉旁路换算
         box: RegionBox | None = None
         region_label = "全图"
@@ -238,6 +264,10 @@ class ViewImageTool:
             extracted = self.extractor.extract_focus_source(
                 url, focus or "无（全区域结构化描述）"
             )
+        except VisionInputError as exc:
+            return self._text_result(
+                f"[view_image] {exc}；该链接指向的内容可能不是可解析图像"
+            )
         except VisionFatalError as exc:
             raise VisionFatalError(f"{exc}；建议检查网络连通性或稍后重试") from exc
         parts = [
@@ -255,7 +285,9 @@ class ViewImageTool:
         client: VisionClient = self.extractor.client
 
         def vision_call(prompt: str, image_path: Path) -> str:
-            messages = VisionClient.image_message(prompt, image_path)
+            # 走实例方法（按当前路由套用 base64_mode=raw / data_url），
+            # 静态方法默认 data_url 在 GLM 上会返回空的解析错误
+            messages = client.build_image_message(prompt, image_path)
             return client.chat(messages)
 
         return resolve_semantic_region(Path(path), description, vision_call)
@@ -275,6 +307,13 @@ class ViewImageTool:
         parts = [f"[TOOL_RESULT] 特写提取 {crop_tag}"]
         try:
             extracted = self.extractor.extract_focus(target, focus or "无（全区域结构化描述）")
+        except VisionInputError as exc:
+            # 提供方判定「输入素材不被接受」（如 400 图片格式/解析错误）：
+            # 不终止任务，转成可读工具文本让主模型换图/改参数重试
+            return self._text_result(
+                f"[view_image] {exc}；请确认目标文件是有效图像（PNG/JPEG/GIF/WebP/BMP），"
+                f"若为视频请先用 video_grab 抽帧，或改用其它素材重试"
+            )
         except VisionFatalError as exc:
             raise VisionFatalError(f"{exc}；建议检查网络连通性或稍后重试") from exc
         parts.append(extracted.strip())

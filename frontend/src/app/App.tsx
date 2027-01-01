@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Copy, Loader2, PanelLeftOpen, PanelRight, Plus } from 'lucide-react'
+import { Check, Copy, Loader2, PanelLeftOpen, PanelRightOpen } from 'lucide-react'
 import { Rest } from '../api/client'
 import Composer from '../components/Composer'
 import QuestionRail from '../components/QuestionRail'
@@ -575,7 +575,14 @@ export default function App() {
               username={username}
               onSelect={selectConversation}
               onHome={goHome}
-              onCreate={() => createConversation()}
+              onCreate={() => {
+                // 与顶栏「New Session」完全等价：先重置当前会话的模型上下文，
+                // 再新建并切换到一个空会话。只调 createConversation 时，旧会话的
+                // QueryLoop 上下文仍留在内存（切回去依旧超限），且当前会话为空时
+                // 会被「空会话复用」逻辑吃掉，点了像没反应。
+                if (running || commandBusy) return
+                void runSlashCommand('/new session')
+              }}
               onDelete={deleteConversation}
               onCollapse={() => setShowSidebar(false)}
               onOpenSettings={() => setShowSettings(true)}
@@ -628,23 +635,15 @@ export default function App() {
                   : statusLabel}
             </span>
             <span className="spacer" />
-            <button
-              className="new-session-btn"
-              title="开启新 Session：清空模型上下文（界面历史、记忆与日志文件保留）"
-              disabled={!currentId || running || commandRunning}
-              onClick={() => void runCommand('/new', 'session')}
-            >
-              <Plus size={14} />
-              New Session
-            </button>
-            <button
-              className={`ghost ${showWorkbench ? 'active' : ''}`}
-              onClick={() => setShowWorkbench((v) => !v)}
-              title="切换工作台"
-            >
-              <PanelRight size={15} />
-              工作台
-            </button>
+            {!showWorkbench && (
+              <button
+                className="ghost workbench-toggle"
+                onClick={() => setShowWorkbench(true)}
+                title="展开工作台"
+              >
+                <PanelRightOpen size={15} />
+              </button>
+            )}
           </div>
 
           <div className="chat-area">
@@ -717,6 +716,7 @@ export default function App() {
               currentId={currentId}
               tokens={tokens}
               width={workbenchWidth}
+              onCollapse={() => setShowWorkbench(false)}
             />
           </>
         )}

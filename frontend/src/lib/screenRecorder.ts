@@ -9,13 +9,14 @@
 export interface RecorderSnapshot {
   recording: boolean
   seconds: number
+  mode: 'idle' | 'screen' | 'audio'
 }
 
 type Listener = () => void
 type CompletedHandler = (files: File[]) => void
 
 const listeners = new Set<Listener>()
-let snapshot: RecorderSnapshot = { recording: false, seconds: 0 }
+let snapshot: RecorderSnapshot = { recording: false, seconds: 0, mode: 'idle' }
 
 let recorder: MediaRecorder | null = null
 let stream: MediaStream | null = null
@@ -90,6 +91,7 @@ function deliver(files: File[]): void {
 export async function startScreenRecording(): Promise<void> {
   // 已经在录制中：再次点击不重复开启
   if (recorder && recorder.state !== 'inactive') {
+    window.alert('当前正在录制，请先停止当前录制')
     return
   }
   try {
@@ -132,7 +134,7 @@ export async function startScreenRecording(): Promise<void> {
     }
     rec.onstop = () => {
       stopTimer()
-      emit({ recording: false, seconds: 0 })
+      emit({ recording: false, seconds: 0, mode: 'idle' })
       try {
         const type = rec.mimeType || 'video/webm'
         const blob = new Blob(chunks, { type })
@@ -148,10 +150,10 @@ export async function startScreenRecording(): Promise<void> {
     recorder = rec
     stream = merged
     rec.start(1000)
-    emit({ recording: true, seconds: 0 })
+    emit({ recording: true, seconds: 0, mode: 'screen' })
     stopTimer()
     timerId = window.setInterval(() => {
-      emit({ recording: true, seconds: snapshot.seconds + 1 })
+      emit({ recording: true, seconds: snapshot.seconds + 1, mode: 'screen' })
     }, 1000)
     // 用户在浏览器提示条上点"停止共享"时同步结束录制
     display.getVideoTracks().forEach((track) => {
@@ -166,10 +168,83 @@ export async function startScreenRecording(): Promise<void> {
 }
 
 
-/** 结束录屏：MediaRecorder 停止后在 onstop 里落盘并交给输入框上传。 */
-export function stopScreenRecording(): void {
+/** 开始单独录音（仅采集麦克风，不触发屏幕共享，其余行为与录屏一致）。 */
+export async function startAudioRecording(): Promise<void> {
+  if (recorder && recorder.state !== 'inactive') {
+    window.alert('当前正在录制，请先停止当前录制')
+    return
+  }
+  try {
+    const md = navigator.mediaDevices as any
+    if (!md?.getUserMedia) {
+      window.alert('当前浏览器不支持录音（getUserMedia 不可用）。请使用 http://127.0.0.1 或 localhost 访问，并使用 Chrome/Edge。')
+      return
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      window.alert('当前浏览器不支持 MediaRecorder，无法录音。')
+      return
+    }
+    const audioStream: MediaStream = await md.getUserMedia({ audio: true })
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus',
+    ]
+    const mime = candidates.find((m) => (window as any).MediaRecorder?.isTypeSupported?.(m)) || ''
+    const rec = mime ? new MediaRecorder(audioStream, { mimeType: mime }) : new MediaRecorder(audioStream)
+    const chunks: Blob[] = []
+    rec.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data)
+    }
+    rec.onstop = () => {
+      stopTimer()
+      emit({ recording: false, seconds: 0, mode: 'idle' })
+      try {
+        const type = rec.mimeType || 'audio/webm'
+        const blob = new Blob(chunks, { type })
+        let ext = 'weba'
+        if (type.includes('mp4')) ext = 'm4a'
+        else if (type.includes('ogg')) ext = 'ogg'
+        else if (type.includes('wav')) ext = 'wav'
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+        deliver([new File([blob], `audiorecord_${stamp}.${ext}`, { type })])
+      } catch (err: any) {
+        window.alert(`录音保存失败：${err?.message || err}`)
+      } finally {
+        releaseStream()
+      }
+    }
+    recorder = rec
+    stream = audioStream
+    rec.start(1000)
+    emit({ recording: true, seconds: 0, mode: 'audio' })
+    stopTimer()
+    timerId = window.setInterval(() => {
+      emit({ recording: true, seconds: snapshot.seconds + 1, mode: 'audio' })
+    }, 1000)
+    audioStream.getAudioTracks().forEach((track) => {
+      track.onended = () => {
+        stopRecording()
+      }
+    })
+  } catch (err: any) {
+    if (err?.name === 'NotAllowedError') return
+    window.alert(`无法开始录音：${err?.message || err}`)
+  }
+}
+
+
+/** 按当前模式停止录制：MediaRecorder 停止后在 onstop 里落盘并交给输入框上传。 */
+export function stopRecording(): void {
   const rec = recorder
   if (rec && rec.state !== 'inactive') {
     rec.stop()
   }
+}
+
+
+/** 结束录屏兼容入口：按当前录制模式停止。 */
+export function stopScreenRecording(): void {
+  stopRecording()
 }

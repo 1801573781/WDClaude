@@ -360,7 +360,7 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
     video_cfg = {
         "enabled": True,
         "extensions": [".mp4", ".mkv", ".webm", ".mov"],
-        "audio_extensions": [".wav", ".mp3", ".m4a", ".flac", ".ogg"],
+        "audio_extensions": [".wav", ".mp3", ".m4a", ".flac", ".ogg", ".weba"],
         "keep_source": True,
         "max_store_mb": 2048,
         "vad_merge_gap_ms": 1200,
@@ -470,6 +470,28 @@ def load_config(config_yaml="config.yaml", model_key_yaml="model_key.yaml"):
     if isinstance(backend_cfg, dict):
         storage = backend_cfg.setdefault("storage", {})
         storage["base_dir"] = str(_paths.memory_root / str(memory_backend))
+
+    # ---------- 上下文窗口对齐主模型真实窗口（上下文超限四缺陷之 F1）----------
+    # 压缩阈值与上下文压力判断的分母必须是「主模型真实窗口」：优先取
+    # model_key.yaml 里主模型 provider 节点下的 context_window_tokens，
+    # 缺省才回退 config.yaml 的 model_chat.context_window_tokens。
+    # 否则配置写 256k、模型实际 128k 时，水位到 40% 就会撞墙，
+    # 而 85% 的压缩触发线永远够不到。
+    try:
+        main_provider = str(((merged.get("main_model") or {}).get("provider")) or "").strip()
+        provider_node = merged.get(main_provider) if main_provider else None
+        real_window = 0
+        if isinstance(provider_node, dict):
+            real_window = int(provider_node.get("context_window_tokens") or 0)
+        if real_window > 0:
+            merged.setdefault("model_chat", {})["context_window_tokens"] = real_window
+            merged.setdefault("context_compression", {})["max_context_length"] = real_window
+        # 压缩配置补默认值（新增 keep_recent_messages 后必须同步规范化，
+        # 否则旧配置文件缺项时压缩器只能靠 getattr 兜底，语义不可见）
+        comp = merged.setdefault("context_compression", {})
+        comp.setdefault("keep_recent_messages", 6)
+    except (TypeError, ValueError, AttributeError):
+        pass
 
     # ---------- base_path 动态化 ----------
     merged["base_path"] = _DynamicBasePath()

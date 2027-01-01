@@ -76,7 +76,7 @@ async def list_commands() -> Any:
 
 @router.get("/utils/skills")
 async def list_skills() -> Any:
-    """已安装技能清单（L1 元数据）。"""
+    """已安装技能清单（L1 元数据，含目录与 SKILL.md 路径）。"""
 
     skills: List[Dict[str, Any]] = []
     try:
@@ -84,10 +84,46 @@ async def list_skills() -> Any:
 
         loader = get_skill_loader()
         for meta in loader.get_metadata() or []:
-            skills.append({"name": meta.get("name", ""), "metadata": meta})
+            skills.append(
+                {
+                    "name": meta.get("name", ""),
+                    "description": meta.get("description", ""),
+                    "path": meta.get("path", ""),
+                    "file": meta.get("file", ""),
+                    "metadata": meta,
+                }
+            )
     except Exception:  # noqa: BLE001
         skills = []
+    try:
+        from ...utility.skill_summary import attach_skill_summaries  # type: ignore
+
+        skills = attach_skill_summaries(skills)
+    except Exception:  # noqa: BLE001
+        pass
     return ok({"skills": skills, "total": len(skills)})
+
+
+@router.post("/utils/skills/delete")
+async def delete_skill(request: Request) -> Any:
+    """删除指定技能目录。"""
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    name = str((body or {}).get("name") or "").strip()
+    if not name:
+        return error("MISSING_NAME", "缺少技能名称", status=400)
+    try:
+        from ...utility.skill_loader import get_skill_loader  # type: ignore
+
+        deleted = get_skill_loader().delete_skill(name)
+    except Exception as exc:  # noqa: BLE001
+        return error("DELETE_ERROR", f"删除失败：{exc}", status=500)
+    if not deleted:
+        return error("NOT_FOUND", f"技能不存在或无法删除：{name}", status=404)
+    return ok({"deleted": True, "name": name})
 
 
 @router.get("/system/stats")

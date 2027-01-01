@@ -387,6 +387,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (raw === name || raw.startsWith(`${name} `)) {
         const argument = raw === name ? '' : raw.slice(name.length).trim()
         await get().runCommand(name, argument)
+        // /new session：先重置上一个会话的模型上下文（后端 new_session），
+        // 再真正新建一个会话并切换过去，而不是只弹一行提示留在旧会话里
+        if (name === '/new session' || name === '/new') {
+          await get().createConversation()
+        }
         return true
       }
     }

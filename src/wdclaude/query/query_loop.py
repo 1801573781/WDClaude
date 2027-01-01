@@ -372,6 +372,9 @@ class QueryLoop:
         except Exception as e:
             logger.warning(f"记忆维护失败: {e}")
 
+        # 单次请求内是否已做过「超长错误 → 强制压缩」的一次性兜底
+        _force_compressed_once = False
+
         # 开始跟LLM多次循环交互，目的是为了完成用户任务（user_input）
         while turn < self.max_turns:
             # ===== 安全点（优雅退出阶段二）：Turn 边界轮询中断标志 =====
@@ -441,6 +444,31 @@ class QueryLoop:
                     for kw in ("max length", "context length", "context_length",
                                "too long", "too large", "prompt is too")
                 ):
+                    # 旧行为：一收到超长错误就直接熔断。问题是「上一轮 prompt_tokens
+                    # 决定压缩判定」——请求失败时 _last_prompt_tokens 不更新，压缩永远
+                    # 等不到触发，于是只能熔断。现在先做一次强制压缩，再用压缩后的
+                    # 上下文重试；仅当仍失败时才终止。
+                    if not _force_compressed_once:
+                        _force_compressed_once = True
+                        # 注意：_maybe_compress_context 成功时会就地替换存储层列表
+                        # （replace_messages），因此必须在调用「之前」取旧长度比较；
+                        # 旧写法在调用后再比 self.api_messages.get_msg()，两边是
+                        # 同一个对象，判定恒为 False → 压缩白做、直接熔断。
+                        before_len = len(self.api_messages.get_msg())
+                        compressed = self._maybe_compress_context(
+                            self.api_messages.get_msg(), force=True
+                        )
+                        if compressed and len(compressed) < before_len:
+                            self._last_prompt_tokens = 0
+                            self._print_info(
+                                "[上下文压缩] 收到超长错误，已强制压缩上下文，正在重试本次请求"
+                            )
+                            self.session.log_dict_info({
+                                "role": "system",
+                                "content": "[上下文压缩] API 报超长 → 强制压缩后重试"
+                            })
+                            turn -= 1  # 本次未真正完成，退回重来一轮
+                            continue
                     self._print_info(
                         "[上下文超限] 对话上下文已超过模型最大长度限制，重试必然失败，本任务强制终止。\n"
                         "建议：1) 输入 /new session 开启新会话后继续任务；"
@@ -704,16 +732,21 @@ class QueryLoop:
                     msg = {"role": "user", "content": _evidence_text_listing(ev)}
                 self._insert_b_message(msg)
                 self._pending_native_meta = []
-                summary = f"{name}（{ev.summary}；注入 {frame_summary}）"
+                media_kind = str(getattr(ev, "media_kind", "video") or "video")
+                if media_kind == "audio":
+                    summary = f"音频·{name}（{ev.summary}）"
+                else:
+                    summary = f"视频·{name}（{ev.summary}；注入 {frame_summary}）"
                 summaries.append(summary)
-                self._print_info(f"[视频输入] 证据包已注入: {summary}")
+                label = "音频" if media_kind == "audio" else "视频"
+                self._print_info(f"[{label}输入] 证据包已注入: {summary}")
                 self.session.log_dict_info({
                     "role": "system",
-                    "content": f"[视频输入] {summary}",
+                    "content": f"[{label}输入] {summary}",
                 })
             except Exception as e:
                 logger.warning(f"视频证据处理失败 {path}: {e}")
-                self._print_info(f"[视频输入] {name} 处理失败（{str(e)[:150]}），降级为文字说明")
+                self._print_info(f"[音视频输入] {name} 处理失败（{str(e)[:150]}），降级为文字说明")
                 self.session.log_dict_info({
                     "role": "system",
                     "content": f"[视频-降级] {path} 证据提取失败: {e}",
@@ -782,7 +815,7 @@ class QueryLoop:
             "content": "[视觉输入] B 消息已注入（" + preview + "...）"
         })
 
-    def _maybe_compress_context(self, msgs: list) -> list:
+    def _maybe_compress_context(self, msgs: list, force: bool = False) -> list:
         """上下文压缩（A）：把早期消息摘要掉、截断历史工具结果。
 
         必须在图像降级（B）之前执行：压缩会重排消息列表，图像生命周期的
@@ -796,6 +829,7 @@ class QueryLoop:
             new_msgs, stats = comp.compress(
                 msgs, int(self._last_prompt_tokens or 0),
                 self.api_messages.initial_msg_count,
+                force=bool(force),
             )
         except Exception as e:
             logger.warning(f"上下文压缩失败，跳过本次压缩: {e}")
@@ -877,7 +911,7 @@ class QueryLoop:
                 _real = int(getattr(self, "_last_prompt_tokens", 0) or 0)
                 if _real > 0:
                     est = _real
-                limit = int(getattr(global_cfg.model_chat, "context_window_tokens", 256000) or 256000)
+                limit = int(getattr(global_cfg.model_chat, "context_window_tokens", 128000) or 128000)
                 if est > limit * 0.9:
                     self._ctx_pressure_active = True
                 elif est < limit * 0.75:
@@ -1083,7 +1117,7 @@ class QueryLoop:
                 summary0 = self._inject_video_evidence(vrefs0, arefs0)
                 parts0 = [query_text]
                 if summary0:
-                    parts0.append(f"[视频] {summary0}")
+                    parts0.append(f"[媒体] {summary0}")
                 return "\n".join(parts0), [], None
 
             return query_text, [], None
@@ -1104,7 +1138,7 @@ class QueryLoop:
                 # 只有视频/音频：不进 L1、不碰图片视觉
                 parts = [query_text]
                 if video_summary:
-                    parts.append(f"[视频] {video_summary}")
+                    parts.append(f"[媒体] {video_summary}")
                 return "\n".join(parts), [], None
 
         # vision 总开关 / L1 开关关闭 -> 回退旧行为（候选一律按需求文档延迟召回）
@@ -1189,7 +1223,7 @@ class QueryLoop:
         if b_summary:
             recall_parts.append(f"[视觉] {b_summary}")
         if video_summary:
-            recall_parts.append(f"[视频] {video_summary}")
+            recall_parts.append(f"[媒体] {video_summary}")
         recall_query = "\n".join(recall_parts)
         return recall_query, preread_paths, b_message
 

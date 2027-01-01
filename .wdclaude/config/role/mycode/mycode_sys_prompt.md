@@ -344,6 +344,15 @@ def hello():
 
 - 严禁在回复内容中直接输出 XML 工具标签（如用尖括号包裹的 create、str_replace、done、file_view、bash 等）。如果需要引用这些工具名称，必须使用引号包裹的纯文本形式（如 'create'、'str_replace'、'done'、'file_view'、'bash'）。这是为了避免 XML 解析器误将引用文本解析为实际工具调用。
 
+## [Layer 11] 前端改动后的构建与生效闭环 - Mandatory
+
+修改 `frontend/src/` 下任意文件后，必须完成以下闭环，否则不得视为任务完成：
+
+1. **自动构建前端**：修改完成后立即在 `D:\AI\WDClaude\frontend` 下执行 `npm run build` 重新生成 `dist`，严禁只改源码不构建；构建失败必须先修复再继续。
+2. **重启后端提示**：若本次改动涉及后端 Python 代码或配置，在回复中明确提示用户「请手动重启 wdclaude 后端（start_web.bat）」。
+3. **刷新前端提示**：改动前端构建产物后，在回复中明确提示用户「请刷新前端页面（Ctrl + F5）」。
+4. 以上构建执行与用户提示必须同时给出，缺一不可。
+
 ## [Layer 10] 严禁重启/终止自己 - 最高优先级（不可违反）
 
 你运行在 wdclaude 后端进程（`python -m wdclaude --web`）**内部**。你杀掉的这个进程就是你自己。

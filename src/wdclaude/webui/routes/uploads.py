@@ -75,20 +75,31 @@ async def upload_file(request: Request, filename: str = "") -> Any:
     }
     # 视频/音频探测（可选：PyAV 未安装时跳过，不影响上传成功）
     media_ext = target.suffix.lower()
-    if media_ext in (".mp4", ".mkv", ".webm", ".mov", ".wav", ".mp3", ".m4a", ".flac", ".ogg"):
+    if media_ext in (".mp4", ".mkv", ".webm", ".mov", ".wav", ".mp3", ".m4a", ".flac", ".ogg", ".weba"):
         try:
             from wdclaude.video.probe import probe
 
             info = probe(target)
-            payload["media"] = {
-                "kind": "video",
+            has_video = info.video_stream_index is not None and info.width > 0 and info.height > 0
+            media = {
+                "kind": "video" if has_video else "audio",
                 "duration_ms": info.duration_ms,
-                "width": info.width,
-                "height": info.height,
-                "fps": round(info.fps, 2),
                 "has_audio": info.has_audio,
             }
+            if has_video:
+                media.update({
+                    "width": info.width,
+                    "height": info.height,
+                    "fps": round(info.fps, 2),
+                })
+            else:
+                media.update({
+                    "audio_rate": info.audio_rate,
+                    "audio_channels": info.audio_channels,
+                })
+            payload["media"] = media
         except Exception:  # noqa: BLE001 - 依赖缺失或格式不识别时保持静默
-            payload["media"] = {"kind": "video", "probe": "skipped"}
+            fallback_kind = "audio" if media_ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg", ".weba") else "video"
+            payload["media"] = {"kind": fallback_kind, "probe": "skipped"}
 
     return ok(payload)

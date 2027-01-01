@@ -38,6 +38,40 @@ def _is_internal_artifact_event(event: Dict[str, Any]) -> bool:
     return bool(path) and is_internal_path(str(path))
 
 
+def _reset_session_scoped_state() -> None:
+    """重置进程级「会话态」单例（新建会话时调用）。
+
+    这些状态是进程级单例，不会随新会话自动清空；不重置的话，新会话会继承
+    上一个会话已耗尽的配额与残留状态（view_image 会话级熔断、web_search
+    单任务检索次数、Computer Use 的 ref 表 / 授权 / 辅助进程），表现为
+    「新建会话后能力一上手就用不了」。
+
+    与 QueryLoop.new_session() 的第 5~7 步等价，保证「新建会话」与
+    「/new session」在会话态层面完全一致。
+    """
+
+    try:
+        from wdclaude.vision import reset_vision_runtime
+
+        reset_vision_runtime()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from wdclaude.tools.web_search import reset_session_counters
+
+        reset_session_counters()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from wdclaude.llm_tool.registry import tool_registry
+
+        provider = tool_registry.get_provider_of("cua_observe")
+        if provider is not None and hasattr(provider, "end_session"):
+            provider.end_session()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class SessionEntry:
     """一个会话对应的运行时条目。"""
 
@@ -104,6 +138,7 @@ class SessionManager:
 
         record = self.store.create(title=title, project_root=project_root)
         conversation_id = str(record["id"])
+        _reset_session_scoped_state()
         self._build_entry(conversation_id)
         return record
 
