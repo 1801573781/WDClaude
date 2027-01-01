@@ -560,7 +560,7 @@ class QueryLoop:
                 # 4. 提示机制
                 # 4.1 整理与进化提示（如果自动关闭且需要执行）
                 if self._memory.check_compaction_needed():
-                    self._print_info("记忆需要整理，执行 /mem compaction 命令整理记忆")
+                    self._print_info("记忆需要合并精简，执行 /mem compaction 命令合并精简记忆")
                 if self._memory.check_evolution_needed():
                     self._print_info("记忆需要进化，执行 /mem evolution 命令进化记忆")
 
@@ -2001,6 +2001,31 @@ class QueryLoop:
         # 排序键：todowrite=0, AskUserQuestion=1, 其他=2
         exec_tools.sort(key=lambda t: 0 if t["llm_tool"] == "todowrite" else (1 if t["llm_tool"] == "AskUserQuestion" else 2))
 
+        # ===== 同轮重复 file_view 合并（派发前丢弃，不再回 BLOCKED、不再上界面）=====
+        # 模型偶尔会在同一条回复里把同一个 file_view 标签写两遍（"再确认一下"）。
+        # 旧做法是照单执行第二条、回它一条 [BLOCKED]，用户界面上就多出一张
+        # 「已跳过」卡片，看着像出了故障。现在相同（path + limit + offset）的
+        # file_view 只保留第一条，其余在派发前丢弃；下方按提示补一句说明给模型。
+        _fv_dedup_seen = set()
+        dedup_dropped: list = []
+        if exec_tools:
+            _kept = []
+            for _t in exec_tools:
+                if _t.get("llm_tool") == "file_view":
+                    _p = _t.get("params", {}) or {}
+                    _key = (_p.get("path", ""), _p.get("limit"), _p.get("offset"))
+                    if _key in _fv_dedup_seen:
+                        dedup_dropped.append(str(_p.get("path", "")))
+                        continue
+                    _fv_dedup_seen.add(_key)
+                _kept.append(_t)
+            if dedup_dropped:
+                exec_tools = _kept
+                self.session.log_dict_info({
+                    "role": "system",
+                    "content": f"[工具合并] 同轮重复的 file_view 已合并为一次: {dedup_dropped}"
+                })
+
         # ===== 死循环熔断（通用版，415 现场）=====
         # 架构契约：QueryLoop 维护 last_tool_sig，连续两轮工具签名完全一致时强制终止。
         # 旧版仅对 AskUserQuestion 生效；415 现场 LLM 连续多轮对同一文件调用
@@ -2167,7 +2192,10 @@ class QueryLoop:
                                 fv_dup_warned += 1
                                 result_msg = {
                                     "role": "user",
-                                    "content": f"[BLOCKED] 本轮内重复的 file_view 已跳过: {fv_path}"
+                                    "content": (
+                                        f"[BLOCKED] 本轮内重复的 file_view 已跳过: {fv_path}"
+                                        f"（你这一条回复里已经请求过同一个文件，内容见上文，无需重复读取）"
+                                    )
                                 }
                             else:
                                 self.session.log_dict_info({
@@ -2195,6 +2223,7 @@ class QueryLoop:
                                         "content": (
                                             f"[BLOCKED] 文件 {fv_path} 本次任务中已查看 {count} 次，本次拒绝执行。"
                                             f"内容已在上下文中，请基于已读内容修改（str_replace）或输出 <done> 结束任务。"
+                                            f"（若确需重看，请改用 get_file_context 或指定新的 offset/limit 分段读取）"
                                         )
                                     }
                                     self._print_info(f"[file_view 熔断] {fv_path} 已查看 {count} 次，本次拒绝执行")
@@ -2305,6 +2334,14 @@ class QueryLoop:
                     "params": t["params"],
                     "result": content_mod.text_of(result_msg.get("content", ""))[:500],  # 截断过长结果
                 })
+
+        # 同轮重复的 file_view 被合并后，给模型一句说明，避免它以为漏执行了
+        if dedup_dropped:
+            self.api_messages.append_micro_info(
+                "system",
+                f"[工具合并] 你这一条回复里对同一文件重复写了 {len(dedup_dropped)} 次 file_view（{dedup_dropped}），"
+                f"已合并为一次读取，内容见上方结果。请直接基于结果继续，不要原样重发。",
+            )
 
         # ===== 回填熔断状态（在参数比较之后、返回之前）=====
         # 记录本轮是否「全部工具都被阻断/报错」（无进展），供下一轮重复调用判定：

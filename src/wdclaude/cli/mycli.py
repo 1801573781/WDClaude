@@ -309,7 +309,7 @@ class MyClaudeCLI:
         duration_str = MyClaudeCLI._format_duration(duration_ms)
 
         lines = [
-            f"# 记忆整理报告",
+            f"# 记忆合并精简报告",
             f"",
             f"**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"",
@@ -317,17 +317,17 @@ class MyClaudeCLI:
             f"",
             f"| 指标 | 数值 | 说明 |",
             f"|------|------|------|",
-            f"| 开始时间 | {start_time} | 记忆整理操作开始时间 |",
-            f"| 结束时间 | {end_time} | 记忆整理操作结束时间 |",
-            f"| 耗时 | {duration_str} | 整理操作总耗时 |",
-            f"| 整理ID | {compaction_id} | 本次整理的唯一标识 |",
+            f"| 开始时间 | {start_time} | 合并精简操作开始时间 |",
+            f"| 结束时间 | {end_time} | 合并精简操作结束时间 |",
+            f"| 耗时 | {duration_str} | 合并精简操作总耗时 |",
+            f"| 记录ID | {compaction_id} | 本次合并精简的唯一标识 |",
             f"| 触发方式 | {trigger} | manual=手动, auto_light=自动轻量 |",
-            f"| 整理模式 | {mode} | full=完整(合并+淘汰), light=仅合并 |",
+            f"| 执行模式 | {mode} | full=完整(合并+淘汰), light=仅合并 |",
             f"| 合并条目 | {merged} | 同主题合并、重复去重、因果链压缩的条目数 |",
             f"| 淘汰条目 | {evicted} | 分数过低被从 Layer 1 移除的条目数 |",
             f"| 总处理条目 | {total_processed} | 合并 + 淘汰的总数 |",
-            f"| Layer 1 整理前条数 | {l1_before} | 整理前的 Layer 1 条目数 |",
-            f"| Layer 1 整理后条数 | {l1_after} | 整理后的 Layer 1 条目数 |",
+            f"| 记忆条数（合并精简前） | {l1_before} | 操作前的记忆索引条目数 |",
+            f"| 记忆条数（合并精简后） | {l1_after} | 操作后的记忆索引条目数 |",
             f"",
         ]
 
@@ -340,7 +340,7 @@ class MyClaudeCLI:
             }
             lines.append(f"## 合并详情明细")
             lines.append(f"")
-            lines.append(f"以下 {len(merge_details)} 组条目在本次整理中被合并：")
+            lines.append(f"以下 {len(merge_details)} 组条目在本次合并精简中被合并：")
             lines.append(f"")
             for i, detail in enumerate(merge_details):
                 reasons = detail.get('reason', [])
@@ -369,7 +369,7 @@ class MyClaudeCLI:
         lines.append(f"")
         lines.append(f"- **合并（Merge）**: 对 Layer 1 中的条目执行规则化合并（同标签合并、重复去重）和 LLM 辅助合并（语义相似合并、因果链压缩）。")
         lines.append(f"- **淘汰（Evict）**: 当 Layer 1 超过水位线时，按重要性评分从低到高淘汰，最多淘汰 20%，进化条目不淘汰。")
-        lines.append(f"- 整理元数据已写入 memory 系统的 metadata，可通过 `/mem show` 查看「整理日志」计数。")
+        lines.append(f"- 合并精简记录已写入 memory 系统的 metadata，可通过 `/mem show` 查看「合并精简日志」计数。")
         lines.append(f"")
         lines.append(f"---")
         lines.append(f"")
@@ -905,7 +905,7 @@ class MyClaudeCLI:
                     "可用命令:\n"
                     "  /mem show       — 查看记忆概览\n"
                     "  /mem extract    — 提取 raw 记忆 (简写 /mem ext)\n"
-                    "  /mem compaction — 整理记忆 (简写 /mem com)\n"
+                    "  /mem compaction — 合并精简记忆 (简写 /mem com)\n"
                     "  /mem evolution  — 进化记忆 (简写 /mem evo)\n"
                     "  /mem retrieve <信息>  — 记忆召回测试 (简写 /mem rt)\n"
                     "  /mem embedding  — 记忆向量化 (简写 /mem emb)\n"
@@ -969,8 +969,8 @@ class MyClaudeCLI:
                 # 手动触发记忆整理
                 memory = self.query_loop._memory
                 if not hasattr(memory, "compact_detailed"):
-                    cli_print.print_error("当前记忆后端不支持手动整理。")
-                    self.query_loop.append_cli_result("记忆整理失败：当前后端不支持。")
+                    cli_print.print_error("当前记忆后端不支持手动合并精简。")
+                    self.query_loop.append_cli_result("记忆合并精简失败：当前后端不支持。")
                     return True
 
                 # 设置 token 统计上下文
@@ -994,9 +994,9 @@ class MyClaudeCLI:
                 step_desc = "规则化合并 + LLM辅助合并 + 淘汰检查" if will_llm_merge else "规则化合并 + 淘汰检查"
 
                 cli_print.print_info(
-                    f"开始执行记忆整理...\n"
+                    f"开始执行记忆合并精简...\n"
                     f"  Layer 1 当前条数: {l1_current} 条\n"
-                    f"  整理步骤: {step_desc}\n"
+                    f"  执行步骤: {step_desc}\n"
                     f"  预计耗时: {est_time_str}"
                 )
                 import sys
@@ -1049,7 +1049,7 @@ class MyClaudeCLI:
                                     elapsed = int(now - spin_start)
                                     step = progress_holder.get("step", "")
                                     step_label = _compaction_step_labels.get(step, step) if step else "处理中"
-                                    print(f"  ... 仍在整理记忆 [{step_label}] ({elapsed}s)")
+                                    print(f"  ... 仍在合并精简记忆 [{step_label}] ({elapsed}s)")
                                     last_heartbeat = now
                         time.sleep(0.15)
                         i += 1
@@ -1074,15 +1074,15 @@ class MyClaudeCLI:
                 op_end_str = op_end.strftime("%Y-%m-%d %H:%M:%S")
 
                 if "error" in result and result.get("error"):
-                    cli_print.print_error(f"记忆整理执行失败: {result['error']}")
-                    self.query_loop.append_cli_result(f"记忆整理执行失败: {result['error']}")
+                    cli_print.print_error(f"记忆合并精简执行失败: {result['error']}")
+                    self.query_loop.append_cli_result(f"记忆合并精简执行失败: {result['error']}")
                     chat_llm.set_context()
                     return True
 
                 if result.get("skipped"):
                     reason = result.get('reason', '未知原因')
-                    cli_print.print_info(f"记忆整理已跳过: {reason}")
-                    self.query_loop.append_cli_result(f"记忆整理已跳过: {reason}")
+                    cli_print.print_info(f"记忆合并精简已跳过: {reason}")
+                    self.query_loop.append_cli_result(f"记忆合并精简已跳过: {reason}")
                     chat_llm.set_context()
                     return True
 
@@ -1099,7 +1099,7 @@ class MyClaudeCLI:
                 report_path = self._save_compaction_report(result, logs_root, start_time=op_start_str, end_time=op_end_str)
 
                 cli_print.print_info(
-                    f"记忆整理完成:\n"
+                    f"记忆合并精简完成:\n"
                     f"  开始时间: {op_start_str}\n"
                     f"  结束时间: {op_end_str}\n"
                     f"  耗时: {duration_str}\n"
@@ -1114,7 +1114,7 @@ class MyClaudeCLI:
                 emb_result = self._auto_embedding()
                 # 合并整理结果和向量化结果为一条日志（多行格式，与 CLI 打印一致）
                 self.query_loop.append_cli_result(
-                    f"记忆整理完成:\n"
+                    f"记忆合并精简完成:\n"
                     f"  开始时间: {op_start_str}\n"
                     f"  结束时间: {op_end_str}\n"
                     f"  耗时: {duration_str}\n"
@@ -1534,12 +1534,12 @@ class MyClaudeCLI:
                     f"  ── Layer 1（正式记忆） ──",
                     f"    条数: {layer1_entries}",
                     "",
-                    f"  ── 待整理与进化 ──",
-                    f"    待整理 (unconsumed): {unconsumed}",
+                    f"  ── 待合并精简与进化 ──",
+                    f"    待合并精简 (unconsumed): {unconsumed}",
                     f"    待进化 (unevolved): {unevolved}",
                     "",
                     f"  ── 历史记录 ──",
-                    f"    整理日志: {compaction_logs} 条",
+                    f"    合并精简日志: {compaction_logs} 条",
                     f"    进化日志: {evolution_logs} 条",
                     "=" * 50,
                 ]
@@ -1637,7 +1637,7 @@ class MyClaudeCLI:
                     "未知的 /mem 子命令。可用:\n"
                     "  /mem show       — 查看记忆概览\n"
                     "  /mem extract    — 提取 raw 记忆 (简写 /mem ext)\n"
-                    "  /mem compaction — 整理记忆 (简写 /mem com)\n"
+                    "  /mem compaction — 合并精简记忆 (简写 /mem com)\n"
                     "  /mem evolution  — 进化记忆 (简写 /mem evo)\n"
                     "  /mem retrieve <信息>  — 记忆召回测试 (简写 /mem rt)\n"
                     "  /mem embedding  — 记忆向量化 (简写 /mem emb)\n"

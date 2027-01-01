@@ -1,0 +1,745 @@
+.mem-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.mem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  position: relative;
+}
+
+.mem-head-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mem-head-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.mem-primary,
+.mem-more,
+.mem-alert-actions button,
+.mem-load-more,
+.mem-back,
+.mem-more-menu button {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #cfd3da;
+  background: #fff;
+  color: #1f2430;
+  cursor: pointer;
+}
+
+.mem-primary {
+  background: #2f6fed;
+  border-color: #2f6fed;
+  color: #fff;
+}
+
+.mem-primary:disabled,
+.mem-more:disabled,
+.mem-alert-actions button:disabled,
+.mem-load-more:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mem-more-menu {
+  position: absolute;
+  right: 0;
+  top: 30px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid #dfe3e9;
+  background: #fff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  min-width: 218px;
+}
+
+.mem-more-menu button {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mem-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #f0d3a0;
+  background: #fff7e8;
+}
+
+.mem-alert-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #8a5a12;
+}
+
+.mem-alert-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-alert-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mem-entry-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mem-entry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #c9dcff;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.mem-entry-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1f2430;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mem-entry-card-desc {
+  font-size: 10.5px;
+  color: #2f6fed;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mem-entries-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mem-entries-meta {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+
+.mem-search-row input {
+  flex: 1;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #cfd3da;
+  outline: none;
+}
+
+.mem-tag-clear {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-radius: 13px;
+  border: 1px solid #c9dcff;
+  background: #e8f0ff;
+  color: #2f6fed;
+  cursor: pointer;
+}
+
+.mem-item {
+  padding: 8px 0;
+  border-bottom: 1px solid #eef0f3;
+}
+
+.mem-item:last-of-type {
+  border-bottom: none;
+}
+
+.mem-entry-text {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #1f2430;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mem-entry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.mem-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: #eef1f6;
+  color: #6b7280;
+  font-size: 10.5px;
+  border: 1px solid transparent;
+  cursor: default;
+}
+
+button.mem-chip {
+  cursor: pointer;
+}
+
+.mem-chip-ok {
+  background: #e8f7ee;
+  color: #1c7a45;
+}
+
+.mem-chip-warn {
+  background: #fff7e8;
+  color: #8a5a12;
+}
+
+.mem-chip-merged {
+  background: #f0ecff;
+  color: #5b46c9;
+}
+
+.mem-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: #2f6fed;
+  cursor: pointer;
+}
+
+.mem-link:hover {
+  text-decoration: underline;
+}
+
+.mem-copy {
+  font-family: Consolas, monospace;
+  color: #6b7280;
+}
+
+.mem-entry-time {
+  font-size: 10.5px;
+  color: #9aa1ad;
+}
+
+.mem-load-more {
+  margin-top: 8px;
+  align-self: center;
+}
+
+.mem-tech,
+.mem-debug {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #dfe3e9;
+  background: #fff;
+}
+
+.mem-tech summary,
+.mem-debug summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: #6b7280;
+}
+
+.mem-recall-result {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mem-recall-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 6px;
+  border-radius: 6px;
+  background: #f7f8fa;
+}
+
+.mem-recall-score {
+  color: #2f6fed;
+  font-family: Consolas, monospace;
+}
+
+.mem-recall-text {
+  flex: 1;
+  min-width: 120px;
+}
+
+.mem-recall-id,
+.mem-recall-session {
+  color: #9aa1ad;
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.mem-subview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mem-subview-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mem-back {
+  align-self: flex-start;
+  border: none;
+  background: none;
+  padding: 0;
+  color: #6b7280;
+  font-size: 11px;
+}
+
+.mem-subview-desc {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-compaction {
+  border: 1px solid #dfe3e9;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+}
+
+.mem-compaction.open {
+  border-color: #c9dcff;
+}
+
+.mem-compaction-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.mem-compaction-time {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mem-compaction-count {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mem-caret {
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  color: #6b7280;
+}
+
+.mem-compaction-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-compaction-detail {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mem-merge-group {
+  border-radius: 6px;
+  border: 1px solid #e8ebef;
+  background: #fafbfc;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mem-merge-reason {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-merge-src {
+  border-radius: 6px;
+  border: 1px solid #dfe3e9;
+  background: #fff;
+  padding: 6px 8px;
+}
+
+.mem-merge-src-label {
+  font-size: 10px;
+  color: #9aa1ad;
+}
+
+.mem-merge-src-text {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #1f2430;
+}
+
+.mem-merge-down {
+  font-size: 11px;
+  color: #2f6fed;
+  text-align: center;
+}
+
+.mem-merge-dst {
+  border-radius: 6px;
+  border: 1px solid #c9dcff;
+  background: #e8f0ff;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: #1f2430;
+}
+
+.mem-evo-item {
+  border-radius: 6px;
+  border: 1px solid #e8ebef;
+  background: #fff;
+  padding: 8px;
+}
+
+.mem-evo-text {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #1f2430;
+}
+
+.mem-evo-sources {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mem-log-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid #eef0f3;
+}
+
+.mem-log-main {
+  cursor: pointer;
+  min-width: 0;
+}
+
+.mem-log-name {
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  color: #1f2430;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-log-meta {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: #6b7280;
+}
+
+.mem-log-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* 日志行操作图标按钮：与产物区 .artifact-actions button 完全同一套尺寸
+   （height 26px / padding 0 7px / 圆角 6px / 图标 13px / 间距 6px） */
+.mem-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-soft);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mem-icon-btn:hover:not(:disabled) {
+  background: #f4f8ff;
+  border-color: #c9dcff;
+  color: #2f6fed;
+}
+
+.mem-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.mem-log-preview {
+  margin-top: 10px;
+  border: 1px solid #dfe3e9;
+  border-radius: 8px;
+  background: #fff;
+  padding: 8px;
+}
+
+.mem-log-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.mem-log-preview pre {
+  margin: 8px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.5;
+  background: #f7f8fa;
+  padding: 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 记忆面板主视图：整块占满工作台高度，剩余高度全部给记忆条目列表，
+   避免页面中下部出现大片空白 */
+.mem-panel-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mem-entries-block {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 220px;
+}
+
+/* 记忆条目列表：内部滚动撑满卡片，不再写死高度 */
+.mem-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.mem-entries-head .mem-entries-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0;
+}
+
+/* 可点击的记忆标签：蓝色描边 + 悬停加深，明确表达「点它可以筛选」 */
+.mem-tag-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid #c9dcff;
+  background: #f4f8ff;
+  color: #2f6fed;
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mem-tag-btn:hover {
+  background: #dbe8ff;
+  border-color: #9dbcf7;
+  color: #1f4fd0;
+}
+
+/* 进化结论类型标签（模式 / 通用规律 等） */
+.mem-chip-evo {
+  background: #f0ecff;
+  color: #5b46c9;
+  border-color: #dcd3ff;
+}
+
+/* 待处理事项：会话日志待提取 / 记忆待合并精简 / 记忆待进化 */
+.mem-todo {
+  border: 1px solid #e3e7ee;
+  border-radius: 8px;
+  background: #fafbfd;
+  padding: 6px 8px;
+}
+
+.mem-todo-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1f2430;
+  margin-bottom: 4px;
+}
+
+.mem-todo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  align-items: stretch;
+}
+
+.mem-todo-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: #fff;
+  border: 1px solid #e3e7ee;
+  border-radius: 6px;
+  padding: 5px 7px;
+  min-width: 0;
+}
+
+.mem-todo-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-height: 18px;
+}
+
+.mem-todo-num {
+  font-size: 15px;
+  font-weight: 700;
+  color: #1f2430;
+  line-height: 1.2;
+}
+
+.mem-todo-name {
+  font-size: 11.5px;
+  color: #1f2430;
+}
+
+/* 按钮统一满宽、等高，且底部对齐：名称长短不同也不会参差不齐 */
+.mem-todo-btn {
+  margin-top: auto;
+  width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  border: 1px solid #c9dcff;
+  background: #f4f8ff;
+  color: #2f6fed;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mem-todo-btn:hover:not(:disabled) {
+  background: #dbe8ff;
+  border-color: #9dbcf7;
+}
+
+.mem-todo-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 技术信息：中文名 + 数值 + 一句解释 */
+.mem-tech-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0f2f5;
+}
+
+.mem-tech-row:last-child {
+  border-bottom: none;
+}
+
+.mem-tech-label {
+  font-size: 11.5px;
+  color: #1f2430;
+  min-width: 120px;
+}
+
+.mem-tech-value {
+  font-size: 11.5px;
+  font-family: Consolas, monospace;
+  color: #1f2430;
+}
+
+.mem-tech-hint {
+  flex-basis: 100%;
+  font-size: 10.5px;
+  color: #6b7280;
+}
+
+/* 原始记忆 · 已参与进化：用暖橙色，既不像灰色那样暗示「不可用」，
+   也不占用标签的蓝色，与「进化记忆」的紫色形成区分 */
+.mem-chip-origin {
+  background: #fff2e2;
+  color: #b45309;
+  border-color: #f2d2a8;
+}

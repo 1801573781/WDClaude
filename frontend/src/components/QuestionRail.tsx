@@ -237,6 +237,7 @@ export default function QuestionRail({
             <div
               ref={scrollRef}
               className="chat-rail-scroll"
+              onMouseLeave={() => setTip(null)}
               onScroll={() => {
                 measure()
                 setTip(null)
@@ -281,7 +282,7 @@ export default function QuestionRail({
           </nav>
         )}
       </div>
-      {tip && (
+      {open && tip && (
         <div className="chat-rail-tip" style={{ top: tip.top, left: tip.left }}>
           {tip.text}
         </div>

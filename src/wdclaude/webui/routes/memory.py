@@ -69,8 +69,10 @@ async def memory_stats(request: Request) -> Any:
 
 
 @router.get("/entries")
-async def memory_entries(request: Request, limit: int = 100) -> Any:
-    """记忆条目列表（Layer1 + raw 待提取）。"""
+async def memory_entries(
+    request: Request, limit: int = 50, offset: int = 0, q: str = "", tag: str = ""
+) -> Any:
+    """记忆条目列表（只读，支持关键词/标签过滤与分页）。"""
 
     deny = require_auth(request)
     if deny:
@@ -78,18 +80,28 @@ async def memory_entries(request: Request, limit: int = 100) -> Any:
     memory = await run_sync(_memory)
     if memory is None:
         return error("UNAVAILABLE", "记忆模块不可用", status=503)
+    fn = getattr(memory, "list_entries", None)
+    if callable(fn):
+        try:
+            result = await run_sync(
+                fn, int(limit or 50), int(offset or 0), str(q or ""), str(tag or "")
+            )
+        except Exception:  # noqa: BLE001
+            result = None
+        if isinstance(result, dict):
+            return ok(result)
     entries: Any = []
-    for name in ("list_entries", "get_entries", "list_layer1"):
-        fn = getattr(memory, name, None)
-        if callable(fn):
+    for name in ("get_entries", "list_layer1"):
+        legacy = getattr(memory, name, None)
+        if callable(legacy):
             try:
-                entries = await run_sync(fn)
+                entries = await run_sync(legacy)
             except Exception:  # noqa: BLE001
                 entries = []
             break
     if isinstance(entries, list):
-        entries = entries[: int(limit or 100)]
-    return ok({"entries": entries})
+        entries = entries[: int(limit or 50)]
+    return ok({"total": len(entries), "entries": entries})
 
 
 @router.post("/recall")
@@ -112,6 +124,87 @@ async def memory_recall(request: Request) -> Any:
         return error("UNSUPPORTED", "当前后端不支持召回测试", status=400)
     result = await run_sync(fn, query)
     return ok(result if isinstance(result, dict) else {"result": repr(result)})
+
+
+@router.get("/compactions")
+async def memory_compactions(request: Request, limit: int = 20) -> Any:
+    """整理历史（只读）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    memory = await run_sync(_memory)
+    if memory is None:
+        return error("UNAVAILABLE", "记忆模块不可用", status=503)
+    fn = getattr(memory, "list_compactions", None)
+    if not callable(fn):
+        return ok({"total": 0, "items": []})
+    try:
+        data = await run_sync(fn, int(limit or 20))
+    except Exception:  # noqa: BLE001
+        data = {"total": 0, "items": []}
+    return ok(data if isinstance(data, dict) else {"total": 0, "items": []})
+
+
+@router.get("/evolutions")
+async def memory_evolutions(request: Request, limit: int = 20) -> Any:
+    """进化历史（只读）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    memory = await run_sync(_memory)
+    if memory is None:
+        return error("UNAVAILABLE", "记忆模块不可用", status=503)
+    fn = getattr(memory, "list_evolutions", None)
+    if not callable(fn):
+        return ok({"total": 0, "items": []})
+    try:
+        data = await run_sync(fn, int(limit or 20))
+    except Exception:  # noqa: BLE001
+        data = {"total": 0, "items": []}
+    return ok(data if isinstance(data, dict) else {"total": 0, "items": []})
+
+
+@router.get("/session-logs")
+async def memory_session_logs(request: Request, limit: int = 50, offset: int = 0) -> Any:
+    """会话日志列表（只读）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    memory = await run_sync(_memory)
+    if memory is None:
+        return error("UNAVAILABLE", "记忆模块不可用", status=503)
+    fn = getattr(memory, "list_session_logs", None)
+    if not callable(fn):
+        return ok({"total": 0, "items": []})
+    try:
+        data = await run_sync(fn, int(limit or 50), int(offset or 0))
+    except Exception:  # noqa: BLE001
+        data = {"total": 0, "items": []}
+    return ok(data if isinstance(data, dict) else {"total": 0, "items": []})
+
+
+@router.get("/session-log")
+async def memory_session_log(request: Request, name: str = "") -> Any:
+    """读取单个会话日志全文（只读，限 raw_session_log 下的 .md）。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    memory = await run_sync(_memory)
+    if memory is None:
+        return error("UNAVAILABLE", "记忆模块不可用", status=503)
+    fn = getattr(memory, "read_session_log", None)
+    if not callable(fn):
+        return error("UNSUPPORTED", "当前后端不支持读取会话日志", status=400)
+    data = await run_sync(fn, str(name or ""))
+    if not isinstance(data, dict):
+        return error("READ_FAILED", "读取会话日志失败", status=500)
+    if data.get("error"):
+        return error("INVALID_LOG", str(data.get("error")), status=400)
+    return ok(data)
 
 
 @router.post("/{action}")

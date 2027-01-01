@@ -8,8 +8,10 @@ MemoryEx 实现 MemoryExInterface 全部方法（兼容 MemoryInterface + 扩展
 不持有 ContextCompressor（由 query_loop.py 直接持有）。
 """
 
+import json
 import logging
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -23,6 +25,10 @@ from wdclaude.memory_ex.memory_retriever import MemoryRetriever
 from wdclaude.memory_ex.memory_injector import MemoryInjector
 
 logger = logging.getLogger(__name__)
+
+# 会话日志列表缓存（只读，避免每次刷新都全量 stat 218 个文件）
+_SESSION_LOG_CACHE: Dict[str, Any] = {"key": "", "ts": 0.0, "items": []}
+_SESSION_LOG_TTL = 30.0
 
 
 def _load_memory_ex_config(config: Any) -> Any:
@@ -451,6 +457,291 @@ class MemoryEx(MemoryExInterface):
             result["md_pending"] = 0
 
         return result
+
+    # ===== 只读查询（记忆面板：浏览与追溯，不修改任何数据） =====
+
+    @staticmethod
+    def _parse_layer1_line(line: str) -> Optional[Dict[str, Any]]:
+        """解析 MEMORY.md 中的一行条目（容错：解析不到的字段留空）。"""
+        text = line.strip()
+        if not text.startswith("- "):
+            return None
+        body = text[2:].strip()
+        entry_id = ""
+        session = ""
+        # 行尾形如「... (id=m_xxx) (session=MyClaude_xxx.md)」，必须先剥 session 再取 id
+        m = re.search(r"\(session=([^)]+)\)\s*$", body)
+        if m:
+            session = m.group(1).strip()
+            body = body[: m.start()].rstrip()
+        m = re.search(r"\(id=([^)]+)\)\s*$", body)
+        if m:
+            entry_id = m.group(1).strip()
+            body = body[: m.start()].rstrip()
+        tags: List[str] = []
+        while True:
+            m = re.match(r"^\[([^\]]+)\]\s*", body)
+            if not m:
+                break
+            tags.append(m.group(1).strip())
+            body = body[m.end():].lstrip()
+        return {
+            "id": entry_id,
+            "content": body.strip(),
+            "tags": tags,
+            "session": session,
+            "line": text,
+        }
+
+    def _metadata_cache(self) -> Dict[str, Any]:
+        """取存储层已加载的元数据缓存（只读）。"""
+        cache = getattr(self._store, "_metadata_cache", None)
+        return cache if isinstance(cache, dict) else {}
+
+    def _base_dir(self) -> Path:
+        """记忆数据根目录（只读）。"""
+        try:
+            return Path(self._store._base_dir)
+        except Exception:  # noqa: BLE001
+            return Path(".")
+
+    def list_entries(
+        self, limit: int = 50, offset: int = 0, query: str = "", tag: str = ""
+    ) -> Dict[str, Any]:
+        """列出 Layer 1 记忆条目（只读），支持关键词/标签过滤与分页。"""
+        content = self._store.read_layer1()
+        keyword = str(query or "").strip().lower()
+        tag_filter = str(tag or "").strip()
+        lines = content.split("\n")
+
+        # 第一遍：建立 id → 标签映射，供进化条目继承来源条目的标签
+        tag_by_id: Dict[str, List[str]] = {}
+        for line in lines:
+            p = self._parse_layer1_line(line)
+            if p and p["id"]:
+                tag_by_id[p["id"]] = p["tags"]
+
+        # 进化条目自身的类型标签，不作为继承标签
+        skip_tags = {"EVOLVED", "HYPOTHESIS", "PATTERN", "GENERALIZED", "RESOLVED", "TREND"}
+
+        # 历史进化条目的来源行可能已丢失，回退到 evolution_logs 按结论内容找回来源
+        sources_by_conclusion: Dict[str, List[str]] = {}
+        # 再兜底：按进化批次（evo_YYYYMMDD_HHMM）汇总当次消费条目的标签
+        log_tag_buckets: Dict[str, List[str]] = {}
+        logs = self._metadata_cache().get("evolution_logs", []) or []
+        for log in logs:
+            for evo in log.get("evolutions", []) or []:
+                ck = str(evo.get("conclusion") or "").strip()[:40]
+                if ck:
+                    sources_by_conclusion[ck] = list(evo.get("sources") or [])
+            bucket = str(log.get("evolution_id") or "")[:17]
+            if bucket:
+                counter_b: Dict[str, int] = {}
+                for ce in log.get("consumed_entries", []) or []:
+                    for raw_t in ce.get("tags", []) or []:
+                        for t in str(raw_t).split(","):
+                            t = t.strip()
+                            if not t or t in skip_tags or t in {"?", "BLOCKED", "TODO_UPDATED"}:
+                                continue
+                            counter_b[t] = counter_b.get(t, 0) + 1
+                log_tag_buckets[bucket] = [
+                    t for t, _ in sorted(counter_b.items(), key=lambda kv: (-kv[1], kv[0]))[:2]
+                ]
+
+        items: List[Dict[str, Any]] = []
+        for idx, line in enumerate(lines):
+            parsed = self._parse_layer1_line(line)
+            if not parsed:
+                continue
+            meta: Dict[str, Any] = {}
+            try:
+                if parsed["id"]:
+                    meta = self._store.get_metadata_entry(parsed["id"]) or {}
+            except Exception:  # noqa: BLE001
+                meta = {}
+            tags = list(parsed["tags"])
+            kind = "normal"
+            if "EVOLVED" in tags or meta.get("is_evolved"):
+                kind = "evolved"
+            elif meta.get("status") == "merged":
+                kind = "merged"
+            # 进化条目：从下一行「来源: id1, id2 | ...」继承来源条目的标签（频次最高前 2 个）
+            if "EVOLVED" in tags:
+                next_line = lines[idx + 1] if idx + 1 < len(lines) else ""
+                src_match = re.search(r"来源:\s*([^|]+)", next_line)
+                src_ids = (
+                    [x.strip() for x in src_match.group(1).split(",") if x.strip()]
+                    if src_match
+                    else []
+                )
+                if not src_ids:
+                    src_ids = list(
+                        sources_by_conclusion.get(parsed["content"].strip()[:40], [])
+                    )
+                counter: Dict[str, int] = {}
+                for sid in src_ids:
+                    for raw_t in tag_by_id.get(sid, []):
+                        for t in str(raw_t).split(","):
+                            t = t.strip()
+                            if not t or t in skip_tags or t in {"?", "BLOCKED", "TODO_UPDATED"}:
+                                continue
+                            counter[t] = counter.get(t, 0) + 1
+                inherited = [
+                    t
+                    for t, _ in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:2]
+                ]
+                if not inherited:
+                    inherited = log_tag_buckets.get(str(parsed["id"])[:17], [])
+                for t in inherited:
+                    if t not in tags:
+                        tags.append(t)
+            item = {
+                "id": parsed["id"],
+                "content": parsed["content"],
+                "tags": tags,
+                "kind": kind,
+                "session": parsed["session"],
+                "line": parsed["line"],
+                "created_at": str(meta.get("created_at") or ""),
+            }
+            if tag_filter and tag_filter not in tags:
+                continue
+            if keyword:
+                hay = " ".join(
+                    [item["content"], " ".join(tags), item["id"], item["session"]]
+                ).lower()
+                if keyword not in hay:
+                    continue
+            items.append(item)
+        total = len(items)
+        start = max(0, int(offset or 0))
+        size = max(1, min(int(limit or 50), 500))
+        return {
+            "total": total,
+            "entries": items[start:start + size],
+            "offset": start,
+            "limit": size,
+        }
+
+    def list_compactions(self, limit: int = 20) -> Dict[str, Any]:
+        """整理历史（只读），按 compaction_id 倒序。"""
+        logs = list(self._metadata_cache().get("compaction_logs", []) or [])
+        logs.sort(key=lambda x: str(x.get("compaction_id") or ""), reverse=True)
+        size = max(1, min(int(limit or 20), 200))
+        return {"total": len(logs), "items": logs[:size]}
+
+    def list_evolutions(self, limit: int = 20) -> Dict[str, Any]:
+        """进化历史（只读），按时间倒序。"""
+        logs = list(self._metadata_cache().get("evolution_logs", []) or [])
+        logs.sort(
+            key=lambda x: str(x.get("timestamp") or x.get("evolution_id") or ""),
+            reverse=True,
+        )
+        size = max(1, min(int(limit or 20), 200))
+        return {"total": len(logs), "items": logs[:size]}
+
+    def _scan_session_logs(self, raw_dir: Path, base: Path) -> List[Dict[str, Any]]:
+        """扫描 raw_session_log 下的会话日志（只读）。"""
+        items: List[Dict[str, Any]] = []
+        if not raw_dir.is_dir():
+            return items
+        record: Dict[str, Any] = {}
+        try:
+            rec_path = base / "memory" / "mem_ext_record.json"
+            if rec_path.is_file():
+                record = json.loads(rec_path.read_text(encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            record = {}
+        counts: Dict[str, int] = {}
+        try:
+            for line in self._store.read_layer1().split("\n"):
+                parsed = self._parse_layer1_line(line)
+                if parsed and parsed["session"]:
+                    counts[parsed["session"]] = counts.get(parsed["session"], 0) + 1
+        except Exception:  # noqa: BLE001
+            counts = {}
+        for path in raw_dir.glob("MyClaude_*.md"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            try:
+                extracted = int(record.get(path.name, 0) or 0)
+            except (TypeError, ValueError):
+                extracted = 0
+            size = int(stat.st_size)
+            if size <= 0:
+                status = "empty"
+            elif extracted >= size:
+                status = "extracted"
+            elif extracted > 0:
+                status = "partial"
+            else:
+                status = "pending"
+            items.append({
+                "name": path.name,
+                "path": str(path),
+                "size": size,
+                "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+                "extracted_bytes": extracted,
+                "entry_count": counts.get(path.name, 0),
+                "status": status,
+            })
+        items.sort(key=lambda x: str(x.get("mtime") or ""), reverse=True)
+        return items
+
+    def list_session_logs(self, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+        """会话日志列表（只读，30 秒缓存）。"""
+        base = self._base_dir()
+        raw_dir = base / "raw_session_log"
+        cache_key = str(raw_dir)
+        now = time.time()
+        cached = (
+            _SESSION_LOG_CACHE.get("key") == cache_key
+            and now - float(_SESSION_LOG_CACHE.get("ts") or 0.0) < _SESSION_LOG_TTL
+        )
+        if cached:
+            all_items = list(_SESSION_LOG_CACHE.get("items") or [])
+        else:
+            all_items = self._scan_session_logs(raw_dir, base)
+            _SESSION_LOG_CACHE.update({"key": cache_key, "ts": now, "items": all_items})
+        total = len(all_items)
+        start = max(0, int(offset or 0))
+        size = max(1, min(int(limit or 50), 500))
+        return {
+            "total": total,
+            "items": all_items[start:start + size],
+            "offset": start,
+            "limit": size,
+        }
+
+    def read_session_log(self, name: str, max_bytes: int = 200 * 1024) -> Dict[str, Any]:
+        """读取单个会话日志全文（只读，限 raw_session_log 下的 .md）。"""
+        base = self._base_dir()
+        raw_dir = (base / "raw_session_log").resolve()
+        safe_name = Path(str(name or "")).name
+        if not safe_name or not safe_name.lower().endswith(".md"):
+            return {"error": "非法的日志名"}
+        target = (raw_dir / safe_name).resolve()
+        if target.parent != raw_dir:
+            return {"error": "路径越界"}
+        if not target.is_file():
+            return {"error": "日志不存在"}
+        try:
+            content = target.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"读取失败: {e}"}
+        truncated = False
+        raw = content.encode("utf-8")
+        if len(raw) > max_bytes:
+            content = raw[:max_bytes].decode("utf-8", errors="ignore")
+            truncated = True
+        return {
+            "name": safe_name,
+            "path": str(target),
+            "content": content,
+            "truncated": truncated,
+        }
 
     def maintain(self) -> int:
         """执行轻量维护：检查水位、衰减评分。不做整理。"""

@@ -218,7 +218,7 @@ class MemoryCompactor:
         self._store.save_metadata()
 
         logger.info(
-            f"整理完成: 合并 {merged_count}, "
+            f"合并精简完成: 合并 {merged_count}, "
             f"淘汰 {evicted_count}, 耗时 {stats['duration_ms']}ms"
         )
 

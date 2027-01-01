@@ -16,6 +16,7 @@ import { Rest } from '../api/client'
 import { useSessionStore } from '../stores/sessionStore'
 import { FileKindIcon, fileIconCategory } from '../lib/fileIcon'
 import CopyMenu, { type CopyMenuItem, type CopyMenuState } from './CopyMenu'
+import MemoryPanel from './MemoryPanel'
 
 const TABS = ['工作区', '编码项目', '多媒体分析', '记忆', 'Token'] as const
 type Tab = (typeof TABS)[number]
@@ -39,7 +40,7 @@ const STAT_LABELS: Record<string, string> = {
   metadata_entries: '元数据条目数',
   unconsumed: '待消费',
   unevolved: '待进化条数',
-  compaction_logs: '整理记录条数',
+  compaction_logs: '合并精简记录条数',
   evolution_logs: '进化记录条数',
   md_total: '会话日志总数',
   md_extracted: '已提取会话',
@@ -731,7 +732,9 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
       </div>
       <div
         className={`panel-body${
-          tab === '工作区' || tab === '编码项目' || tab === '多媒体分析' ? ' panel-body-split' : ''
+          tab === '工作区' || tab === '编码项目' || tab === '多媒体分析' || tab === '记忆'
+            ? ' panel-body-split'
+            : ''
         }`}
       >
         {message && (
@@ -1269,70 +1272,11 @@ export default function Workbench({ artifacts, currentId, tokens, width, onColla
 
 
         {tab === '记忆' && (
-          <div>
-            <div className="panel-actions">
-              <button onClick={() => load('记忆')} disabled={loading || Boolean(memBusy)}>
-                刷新
-              </button>
-              <button
-                onClick={() => void runMemoryAction('提取', 'extract')}
-                disabled={Boolean(memBusy)}
-              >
-                提取
-              </button>
-              <button
-                onClick={() => void runMemoryAction('整理', 'compaction')}
-                disabled={Boolean(memBusy)}
-              >
-                整理
-              </button>
-              <button
-                onClick={() => void runMemoryAction('进化', 'evolution')}
-                disabled={Boolean(memBusy)}
-              >
-                进化
-              </button>
-            </div>
-            {memBusy && (
-              <div className="info-line">
-                正在{memBusy}记忆… 后端执行中，请稍候（整理一次通常需要 20 秒以上）
-              </div>
-            )}
-            <div className="panel-block">
-              <h4>记忆概览</h4>
-              {loading && <div className="info-line">加载中…</div>}
-              {!loading && <StatsView stats={data?.stats} />}
-            </div>
-            <div className="panel-block">
-              <h4>记忆条目（{data?.entries?.length ?? 0}）</h4>
-              {(data?.entries || []).length === 0 && !loading && (
-                <div className="info-line">暂无记忆条目，点击「提取」从会话日志生成</div>
-              )}
-              {(data?.entries || []).map((item: any, idx: number) => (
-                <div className="list-row" key={idx} title={JSON.stringify(item)}>
-                  <span className="list-row-text">
-                    {item.content || item.text || item.summary || JSON.stringify(item)}
-                  </span>
-                  {item.layer !== undefined && <span className="list-row-meta">L{item.layer}</span>}
-                </div>
-              ))}
-            </div>
-            <div className="panel-block">
-              <h4>召回测试</h4>
-              <div className="recall-row">
-                <input
-                  value={recallQuery}
-                  placeholder="输入查询词，测试记忆召回"
-                  onChange={(event) => setRecallQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') void runRecall('memory')
-                  }}
-                />
-                <button onClick={() => runRecall('memory')}>召回</button>
-              </div>
-              {recallResult && <pre className="artifact-text">{JSON.stringify(recallResult, null, 2)}</pre>}
-            </div>
-          </div>
+          <MemoryPanel
+            currentId={currentId}
+            onOpen={(path) => runAction('打开', () => Rest.artifactOpen(path))}
+            onReveal={(path) => runAction('定位', () => Rest.artifactReveal(path))}
+          />
         )}
 
 

@@ -167,7 +167,20 @@ export const Rest = {
 
   memoryAdd: (content: string) => apiPost('/api/memory/add', { content }),
   memoryStats: () => apiGet('/api/memory/stats'),
-  memoryEntries: (limit = 100) => apiGet<{ entries: any[] }>(`/api/memory/entries?limit=${limit}`),
+  memoryEntries: (limit = 50, offset = 0, q = '', tag = '') =>
+    apiGet<{ total: number; entries: any[] }>(
+      `/api/memory/entries?limit=${limit}&offset=${offset}&q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}`,
+    ),
+  memoryCompactions: (limit = 20) =>
+    apiGet<{ total: number; items: any[] }>(`/api/memory/compactions?limit=${limit}`),
+  memoryEvolutions: (limit = 20) =>
+    apiGet<{ total: number; items: any[] }>(`/api/memory/evolutions?limit=${limit}`),
+  memorySessionLogs: (limit = 50, offset = 0) =>
+    apiGet<{ total: number; items: any[] }>(`/api/memory/session-logs?limit=${limit}&offset=${offset}`),
+  memorySessionLog: (name: string) =>
+    apiGet<{ name: string; path: string; content: string; truncated?: boolean }>(
+      `/api/memory/session-log?name=${encodeURIComponent(name)}`,
+    ),
   memoryRecall: (query: string) => apiPost('/api/memory/recall', { query }),
   memoryAction: (action: string) => apiPost(`/api/memory/${action}`),
 

@@ -200,7 +200,7 @@ class CommandService:
         # 文案面向普通用户：不再出现「Layer 1」「xxx ms」这类内部术语，
         # 统一说「记忆条数」「秒/毫秒」
         if skipped:
-            head = "记忆整理跳过：上次整理后记忆内容没有变化"
+            head = "记忆合并精简跳过：上次合并精简后记忆内容没有变化"
             count_line = f"  当前记忆条数：{before} 条"
         else:
             parts = []
@@ -208,7 +208,7 @@ class CommandService:
                 parts.append(f"合并减少 {reduction} 条")
             if evicted > 0:
                 parts.append(f"淘汰 {evicted} 条")
-            head = "记忆整理完成：" + ("，".join(parts) if parts else "没有需要合并或淘汰的记忆")
+            head = "记忆合并精简完成：" + ("，".join(parts) if parts else "没有需要合并或淘汰的记忆")
             count_line = f"  记忆条数：{before} 条 → {after} 条"
         duration_text = _format_duration_text(duration)
         text = f"{head}\n{count_line}\n  耗时：{duration_text}"
@@ -577,7 +577,7 @@ _KV_LABELS: Dict[str, str] = {
     "metadata_entries": "元数据条目数",
     "unconsumed": "待消费",
     "unevolved": "待进化条数",
-    "compaction_logs": "整理记录条数",
+    "compaction_logs": "合并精简记录条数",
     "evolution_logs": "进化记录条数",
     "md_total": "会话日志总数",
     "md_extracted": "已提取会话",
