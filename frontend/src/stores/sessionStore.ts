@@ -60,7 +60,27 @@ function dropArtifacts(list: any[], payload: any): any[] {
   return list.filter((item) => !keys.has(artifactKey(item?.path)))
 }
 
-/** 按路径合并产物列表：已存在则原地更新，不存在才追加（保持原顺序）。 */
+/** 产物时间戳（毫秒）：缺失或非法时视为 0（当作最旧）。 */
+function artifactTime(item: any): number {
+  const raw = item?.ts
+  if (raw === undefined || raw === null || raw === '') return 0
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
+  const t = Date.parse(String(raw))
+  return Number.isFinite(t) ? t : 0
+}
+
+/** 按时间倒序排列：最新生成/最新修改的排最上面；时间相同则后出现的在前。 */
+function sortArtifactsByTimeDesc(list: any[]): any[] {
+  return list
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const diff = artifactTime(b.item) - artifactTime(a.item)
+      return diff !== 0 ? diff : b.idx - a.idx
+    })
+    .map((x) => x.item)
+}
+
+/** 按路径合并产物列表：已存在则原地更新，不存在才追加，最后按时间倒序排列。 */
 function mergeArtifact(list: any[], artifact: any): any[] {
   const key = artifactKey(artifact?.path)
   const next = [...list]
@@ -68,11 +88,11 @@ function mergeArtifact(list: any[], artifact: any): any[] {
     const index = next.findIndex((item) => artifactKey(item?.path) === key)
     if (index >= 0) {
       next[index] = { ...next[index], ...artifact }
-      return next
+      return sortArtifactsByTimeDesc(next)
     }
   }
   next.push(artifact)
-  return next
+  return sortArtifactsByTimeDesc(next)
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({

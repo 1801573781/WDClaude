@@ -74,6 +74,44 @@ def _estimate_messages_tokens(messages: List[Dict]) -> int:
     return total
 
 
+def effective_context_window(config: Any) -> int:
+    """返回主模型真实的上下文窗口（输入+输出合计），全项目唯一口径。
+
+    三处配置都可能声明窗口，取其中的最小值作为硬上限（宁可保守，绝不放大）：
+      1) model_key.yaml 里 main_model.provider 指向的 provider 节点的
+         context_window_tokens —— 模型自身的硬上限，最可信；
+      2) config.yaml 的 model_chat.context_window_tokens；
+      3) config.yaml 的 context_compression.max_context_length（可以配得更保守）。
+
+    为什么必须取 min：曾出现 config.yaml 写 256000、而模型实际只有 128000 的
+    漂移。压缩器按 256000 算水位，屏幕显示 49%（124k）其实是真实的 98%，
+    effective_tokens 永远到不了 85% 的阈值 → 压缩迟迟不触发 → 下一轮请求
+    直接撞模型硬上限报 context length，被强制熔断。分母必须是真实窗口。
+    """
+    candidates: List[int] = []
+    try:
+        main_model = getattr(config, "main_model", None)
+        provider_name = getattr(main_model, "provider", None) if main_model else None
+        if provider_name:
+            provider_cfg = getattr(config, str(provider_name), None)
+            if provider_cfg is not None:
+                win = int(getattr(provider_cfg, "context_window_tokens", 0) or 0)
+                if win > 0:
+                    candidates.append(win)
+    except Exception:  # noqa: BLE001
+        pass
+    for section, key in (("model_chat", "context_window_tokens"),
+                         ("context_compression", "max_context_length")):
+        try:
+            sec = getattr(config, section, None)
+            win = int(getattr(sec, key, 0) or 0) if sec is not None else 0
+            if win > 0:
+                candidates.append(win)
+        except Exception:  # noqa: BLE001
+            pass
+    return min(candidates) if candidates else 128000
+
+
 # 本项目的工具结果消息格式（tool_executor.execute_code_tool 产出）：
 #   {"role": "system", "content": "[file_view] 工具执行结果：..."}
 _TOOL_RESULT_HEAD_RE = re.compile(r"^\[[A-Za-z_][\w-]*\]\s*工具执行结果")
@@ -123,6 +161,8 @@ class ContextCompressor:
         """
         self._config = config
         self._recovery_counter = 0  # 恢复期计数
+        # 运行时下调的有效窗口覆盖值（API 已报超长时按比例收缩），0 表示用配置口径
+        self._window_override = 0
         self._llm_chat_fn = None
         self._last_compression_stats: Optional[Dict] = None
         # 最近一次压缩的新旧消息下标映射：index_map[新下标] = 旧下标，-1 = 新生成的摘要消息。
@@ -170,6 +210,61 @@ class ContextCompressor:
             fallback_token_estimation=True,
         )
 
+    def _context_window(self) -> int:
+        """返回压缩水位使用的分母（模型真实上下文窗口，见 effective_context_window）。"""
+        try:
+            local = int(getattr(self._compress_config, "max_context_length", 0) or 0)
+        except Exception:  # noqa: BLE001
+            local = 0
+        window = int(effective_context_window(self._config) or 0)
+        if window <= 0:
+            return local or 128000
+        if local > 0:
+            # 本地配置只能更保守（更小），不得把分母放大到模型硬上限之上
+            window = min(local, window)
+        override = int(getattr(self, "_window_override", 0) or 0)
+        if override > 0:
+            # API 已实际报超长 → 说明配置口径偏大，按运行时下调值当分母
+            window = min(window, override)
+        return window
+
+
+    def shrink_window(self, factor: float = 0.85) -> int:
+        """API 报超长后下调有效窗口（运行时纠偏），返回新的窗口值。
+
+        配置里的窗口可能大于服务端实际上限（provider 节点缺失、模型改名等）。
+        与其反复拿同样偏大的分母去撞 400，不如按实测把分母收缩一档。
+        """
+        cur = self._context_window()
+        new_val = max(16000, int(cur * float(factor or 0.85)))
+        self._window_override = new_val
+        return new_val
+
+
+    def _output_reserve(self, max_context: int) -> int:
+        """本轮还要预留给模型输出的 token 额度（与 prompt 抢同一个窗口）。"""
+        try:
+            init_max = int(getattr(self._config.model_chat, "initial_max_tokens", 0) or 0)
+        except Exception:  # noqa: BLE001
+            return 0
+        if init_max <= 0 or max_context <= 0:
+            return 0
+        # 上限取窗口的 10%：chat_with_retry 已会按「窗口 - prompt」自动收窄输出预算
+        return min(init_max, int(max_context * 0.1))
+
+
+    def _water_ratio(self, tokens: int, max_context: int, reserve: int) -> float:
+        """含输出预留的水位。
+
+        只拿「估算 tokens / 窗口」判阈值会被骗过：轻量压缩后估算 81%（< 85%）
+        被判定为「压够了」，可再加上还要预留的输出额度，实际水位 91%，请求
+        照样被 API 判超长 400。水位判定必须与首次判定同口径（含预留）。
+        """
+        if max_context <= 0:
+            return 0.0
+        return (float(tokens or 0) + float(reserve or 0)) / float(max_context)
+
+
     def set_llm_chat_fn(self, fn):
         """注入 LLM 调用函数（用于生成摘要）。"""
         self._llm_chat_fn = fn
@@ -198,7 +293,11 @@ class ContextCompressor:
             return api_messages, None
 
         # 计算 token 水位
-        max_context = int(getattr(self._compress_config, "max_context_length", 128000))
+        # 分母必须是「模型真实窗口」（provider 节点 / model_chat / 本地配置取最小值）。
+        # 旧实现直接读 context_compression.max_context_length（256000），而模型
+        # 真实窗口只有 128000 → 水位显示 49% 实际已是 98%：阈值永远不触发，
+        # 下一次请求直接撞模型硬上限被判超长熔断。
+        max_context = self._context_window()
         if prompt_tokens and prompt_tokens > 0:
             current_tokens = prompt_tokens
         elif getattr(self._compress_config, "fallback_token_estimation", True):
@@ -206,56 +305,61 @@ class ContextCompressor:
         else:
             return api_messages, None
 
-        ratio = current_tokens / max_context
         threshold = float(getattr(self._compress_config, "compress_threshold", 0.85))
-
-        # 输出预算与 prompt 抢同一个窗口：判定水位时必须把「本轮还要预留的
-        # 输出额度」一起算进去，否则 prompt 看起来只有 40%（例如 104k/256k）
-        # 却被 90k 的 max_tokens 挤爆、API 直接 400。预留额度取
-        # initial_max_tokens，并限制在窗口的 20% 以内，避免过早压缩。
-        reserve = 0
-        try:
-            init_max = int(getattr(self._config.model_chat, "initial_max_tokens", 0) or 0)
-            # 上限取窗口的 10%：chat_with_retry 已会按「窗口 - prompt」自动收窄
-            # 输出预算，压缩只需为大输出留出合理余量，不必按 initial_max_tokens
-            # 全额预留（旧值 20% 会让压缩在 65% 水位就开跑，过于频繁地丢上下文）。
-            reserve = min(init_max, int(max_context * 0.1)) if init_max > 0 else 0
-        except Exception:
-            reserve = 0
-        effective_tokens = current_tokens + reserve
+        reserve = self._output_reserve(max_context)
+        ratio = self._water_ratio(current_tokens, max_context, reserve)
 
         # 低于阈值，不压缩（force=True 时跳过阈值，供 API 已报超长错误后强压）
-        if not force and (effective_tokens / max_context) < threshold:
+        if not force and ratio < threshold:
             return api_messages, None
 
-        # 结束检测：如果用户可能结束，跳过压缩
-        # （force=True 表示 API 已报超长错误，此时跳过压缩等于直接判死）
-        if not force and self._is_likely_ending(api_messages):
+        # 结束检测：如果用户可能结束，跳过压缩。
+        # 但只在「水位还没真正危险」时才允许跳过：12:16 现场就是水位已 114%、
+        # 结束检测误判（last_user 是文件名、连续短输入等）把压缩整体跳过 →
+        # 上下文原样再发一次必然 400。真正快满窗口时压缩优先于结束检测。
+        if not force and ratio < 0.95 and self._is_likely_ending(api_messages):
             logger.info("检测到用户可能结束对话，跳过压缩")
             return api_messages, None
 
-        # 首轮对话不压缩
+        # 首轮对话不压缩（force=True 时不设限：API 已实报超长，条数再少也得压）
         scrollable = api_messages[initial_msg_count:]
-        if len(scrollable) < 4:
+        if not force and len(scrollable) < 4:
             logger.info("对话轮次过少，不压缩")
             return api_messages, None
 
-        # 恢复期处理
+        # 恢复期处理：force=True 表示 API 已经报「超长 400」，此时任何轻量压缩
+        # 都不够用（实测 114% → 81% 仍然 400），必须直接做完整压缩。
+        # 旧实现忽略了 force，恢复期内强行只做 light → 压缩无效果 → 直接熔断。
         recovery_turns = int(getattr(self._compress_config, "recovery_turns", 3))
-        if self._recovery_counter > 0:
-            # 恢复期按轮递减（此前从不递减，会永久停在「只做轻量压缩」）
+        if self._recovery_counter > 0 and not force:
             self._recovery_counter -= 1
             if ratio < 0.95:
-                # 恢复期内 < 95%：尝试轻量压缩
                 logger.info(f"恢复期内（剩余 {self._recovery_counter} 轮），尝试轻量压缩")
                 new_messages, stats = self._light_compress(
                     api_messages, initial_msg_count, current_tokens, max_context
                 )
                 if stats:
-                    self._recovery_counter = recovery_turns
-                return new_messages, stats
+                    # 轻量压缩后水位仍压不下来（含输出预留口径），立刻升级为完整压缩。
+                    # 12:16 现场：估算 81% < 85% 被判定为够，但 +10% 输出预留后是 91%，
+                    # 送出去照样 400，然后重试路径又无路可走被判死。
+                    after_ratio = self._water_ratio(
+                        int(stats.get("tokens_after", 0) or 0), max_context, reserve
+                    )
+                    if after_ratio < threshold:
+                        return new_messages, stats
+                    logger.warning(
+                        f"轻量压缩后水位（含输出预留）仍为 {after_ratio:.0%}"
+                        f"（≥ {threshold:.0%}），升级为完整压缩"
+                    )
+                    api_messages = new_messages
+                    current_tokens = int(stats.get("tokens_after", current_tokens))
+                    ratio = self._water_ratio(current_tokens, max_context, reserve)
+                else:
+                    # 没有可截断的工具结果 → 轻量压缩等于没做，必须走完整压缩，
+                    # 否则恢复期内会一直拿超阈值的上下文去请求（12:16 现场）。
+                    logger.warning("轻量压缩无效果（无大工具结果），升级为完整压缩")
             else:
-                # 恢复期内 ≥ 95%：强制完整压缩
+                # 恢复期内 ≥ 95%（含输出预留）：强制完整压缩
                 logger.warning("恢复期内 token ≥ 95%，强制完整压缩")
 
         # 执行完整压缩
@@ -263,9 +367,37 @@ class ContextCompressor:
             api_messages, initial_msg_count, current_tokens, max_context
         )
 
+        # 完整压缩后水位仍不达标（或压根没压动）：说明「保留最近 N 轮」本身就塞满
+        # 了超大工具结果 / 图像段，必须继续加压（激进压缩）。
+        if stats:
+            after_full = self._water_ratio(
+                int(stats.get("tokens_after", 0) or 0), max_context, reserve
+            )
+        else:
+            after_full = threshold
+        if after_full >= threshold:
+            aggr_msgs, aggr_stats = self._aggressive_compress(
+                api_messages, initial_msg_count, max_context, reserve, threshold
+            )
+            if aggr_stats and (
+                not stats or aggr_stats.get("tokens_after", 0) < stats.get("tokens_after", 0)
+            ):
+                new_messages, stats = aggr_msgs, aggr_stats
+
         if stats:
             self._recovery_counter = recovery_turns
             self._last_compression_stats = stats
+            # 对外展示也要用与判定同口径的水位（含输出预留），否则用户看到
+            # 「81%」却被判超限，会以为压缩没起作用（12:16 现场的真实困惑）。
+            try:
+                stats["ratio_after_with_reserve"] = self._water_ratio(
+                    int(stats.get("tokens_after", 0) or 0), max_context, reserve
+                )
+                stats["ratio_before_with_reserve"] = self._water_ratio(
+                    int(stats.get("tokens_before", 0) or 0), max_context, reserve
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
         return new_messages, stats
 
@@ -311,10 +443,25 @@ class ContextCompressor:
         rest = scrollable[rest_start:]
 
         if len(rest) <= keep_count:
-            # 新增内容太少，仅做工具结果截断（摘要区不动）
-            return self._light_compress(
+            # 新增内容太少：只有工具结果可截断，但「保留最近 keep_count 条」本身
+            # 可能已经塞满窗口（超大工具结果 / 图像段）。此时轻量压缩压不动，
+            # 必须允许丢消息（激进压缩），否则上下文永远降不下来（12:16 现场）。
+            light_msgs, light_stats = self._light_compress(
                 api_messages, initial_msg_count, current_tokens, max_context
             )
+            if light_stats and self._water_ratio(
+                int(light_stats.get("tokens_after", 0) or 0),
+                max_context,
+                self._output_reserve(max_context),
+            ) < float(getattr(self._compress_config, "compress_threshold", 0.85)):
+                return light_msgs, light_stats
+            return self._aggressive_compress(
+                api_messages,
+                initial_msg_count,
+                max_context,
+                self._output_reserve(max_context),
+                float(getattr(self._compress_config, "compress_threshold", 0.85)),
+            ) if (light_stats or current_tokens) else (api_messages, None)
         kept_offset = len(rest) - keep_count
         to_compress = rest[:kept_offset]
         kept_scrollable = rest[kept_offset:]
@@ -458,6 +605,136 @@ class ContextCompressor:
             f"(丢弃 {len(to_compress)} 条历史消息)"
         )
         return new_messages, stats
+
+    def _shrink_message(self, msg, cap: int) -> dict:
+        """把单条消息压成短文本：图像段→占位符，超长文本→截断。"""
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict):
+                    if part.get("type") in ("image_url", "input_image"):
+                        parts.append("[历史图像已省略]")
+                    else:
+                        parts.append(str(part.get("text", "")))
+            content = "\n".join(parts)
+        if not isinstance(content, str):
+            content = str(content)
+        if len(content) > cap:
+            content = content[:cap] + f"\n... (已截断 {len(content) - cap} 字符)"
+        out = dict(msg)
+        out["content"] = content
+        return out
+
+
+    def _aggressive_compress(
+        self,
+        api_messages: list,
+        initial_msg_count: int,
+        max_context: int,
+        reserve: int,
+        threshold: float,
+    ) -> Tuple[list, Optional[Dict]]:
+        """激进压缩（兜底）：只保留最近 1~2 条消息 + 摘要，并截断所有大内容。
+
+        现场（12:16）：轻量压缩报「114% → 81%（压缩 0 条消息）」，完整压缩又因
+        「摘要之后的滚动区条数 ≤ keep_count」退化成轻量压缩 = 没做 → 再发一次
+        照样 400 → 熔断。真正占满窗口的是「保留最近 N 轮」里的超大工具结果 /
+        图像段，必须允许把它们也压掉，否则上下文永远降不下来。
+        """
+        fixed = api_messages[:initial_msg_count]
+        scrollable = api_messages[initial_msg_count:]
+        rest_start = 0
+        existing_summary = ""
+        if scrollable and isinstance(scrollable[0].get("content"), str) \
+                and scrollable[0]["content"].startswith("[CONTEXT_SUMMARY]"):
+            existing_summary = scrollable[0]["content"].replace("[CONTEXT_SUMMARY]", "", 1).strip()
+            rest_start = 1
+        rest = scrollable[rest_start:]
+        if not rest:
+            return api_messages, None
+
+        before_tokens = _estimate_messages_tokens(api_messages)
+        best_msgs = None
+        best_stats = None
+        best_map: List[int] = []
+
+        # 当前这一轮的「用户请求」必须钉住：否则激进压缩把最近 2 条（往往是
+        # tool_result / 视频证据）留下、把用户的原始需求丢掉，模型醒来就不知道
+        # 自己在干什么了。
+        pinned_idx = None
+        for idx in range(len(rest) - 1, -1, -1):
+            m = rest[idx]
+            if m.get("role") == "user" and isinstance(m.get("content"), str) \
+                    and not m["content"].startswith("["):
+                pinned_idx = idx
+                break
+
+        for keep_n in (2, 1):
+            keep_n = min(keep_n, len(rest))
+            tail_start = len(rest) - keep_n
+            if pinned_idx is not None and pinned_idx < tail_start and len(rest) > 1:
+                # 钉住用户请求 + 最近消息：只丢中间那段历史
+                keep_indices = [pinned_idx] + list(range(tail_start, len(rest)))
+                tail_start = pinned_idx
+            else:
+                keep_indices = list(range(tail_start, len(rest)))
+            drop_indices = [i for i in range(len(rest)) if i not in keep_indices]
+            drop_n = len(drop_indices)
+            kept = [rest[i] for i in keep_indices]
+            kept_abs_indices = [
+                initial_msg_count + rest_start + i for i in keep_indices
+            ]
+            notes = []
+            for m in (rest[i] for i in drop_indices):
+                c = m.get("content", "")
+                role = m.get("role", "")
+                if isinstance(c, str) and role in ("user", "assistant"):
+                    notes.append(f"- [{role}] {c.strip()[:160]}")
+            for cap in (2000, 600, 200):
+                trimmed = [self._shrink_message(m, cap) for m in kept]
+                merged = existing_summary
+                if notes:
+                    tail = "(激进压缩丢弃的消息要点)\n" + "\n".join(notes[:12])
+                    merged = (merged + "\n" + tail) if merged else tail
+                msgs = list(fixed)
+                if merged:
+                    msgs.append({"role": "user", "content": f"[CONTEXT_SUMMARY]\n{merged}"})
+                msgs.extend(trimmed)
+
+                index_map = list(range(initial_msg_count))
+                if merged:
+                    index_map.append(-1)
+                index_map.extend(kept_abs_indices)
+                tokens = _estimate_messages_tokens(msgs)
+                ratio = self._water_ratio(tokens, max_context, reserve)
+                stats = {
+                    "ratio_before": before_tokens / max_context if max_context else 0.0,
+                    "ratio_after": tokens / max_context if max_context else 0.0,
+                    "tokens_before": before_tokens,
+                    "tokens_after": tokens,
+                    "compressed_turns": drop_n,
+                    "mode": "aggressive",
+                    "timestamp": datetime.now().isoformat(),
+                }
+                # 记录当前最激进结果（循环是逐步加压的，后面的只会更小）
+                best_msgs, best_stats, best_map = msgs, stats, index_map
+                if ratio < threshold:
+                    self._last_index_map = index_map
+                    logger.warning(
+                        f"激进压缩: {stats['ratio_before']:.0%} → {stats['ratio_after']:.0%} "
+                        f"(丢弃 {drop_n} 条历史消息，保留 {keep_n} 条，单条上限 {cap} 字符)"
+                    )
+                    return msgs, stats
+
+        if best_stats is not None:
+            self._last_index_map = best_map
+            logger.warning(
+                f"激进压缩（已压到极限）: {best_stats['ratio_before']:.0%} → "
+                f"{best_stats['ratio_after']:.0%}"
+            )
+        return (best_msgs or api_messages), best_stats
+
 
     def _light_compress(
         self,

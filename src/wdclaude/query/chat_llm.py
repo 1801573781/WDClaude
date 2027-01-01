@@ -136,9 +136,18 @@ def set_context(query: str = "", turn: str = ""):
 def _effective_context_window() -> int:
     """返回主模型的真实上下文窗口（输入+输出合计）。
 
-    优先级：provider 节点上的 context_window_tokens → config.yaml 的
-    model_chat.context_window_tokens → 128000 兜底。
+    与 context_compressor.effective_context_window 同一口径：取 provider 节点 /
+    model_chat / 本地压缩配置三者的最小值，宁可保守也不放大分母。
+    压缩器按 128000 判定水位、这里却按 256000 算输出预算 → 输出额度就会把
+    窗口顶满，直接撞 400（12:16 现场）。
     """
+    try:
+        from wdclaude.memory_ex.context_compressor import effective_context_window
+        win = int(effective_context_window(global_cfg) or 0)
+        if win > 0:
+            return win
+    except Exception:  # noqa: BLE001
+        pass
     win = 0
     try:
         pcfg = _resolve_provider_cfg(model_provider)
@@ -178,7 +187,13 @@ def chat_with_retry(api_messages):
     except Exception:  # noqa: BLE001
         prompt_est = 0
     if window > 0:
-        remaining = window - int(prompt_est) - 1024
+        # 本地 token 估算是近似值（中文/多模态误差可达 ±10%）：若把
+        # prompt_est + max_tokens 顶满整个窗口，真实 prompt 略大于估算时
+        # 总额就会越过硬上限 → 直接 400（12:16 现场：估算 103k、真实
+        # 110k，再叠 23k 输出额度直接撞破 131072）。
+        # 这里对估算值加 10% 安全系数，再预留 1024 缓冲。
+        safe_prompt = int(prompt_est * 1.1)
+        remaining = window - safe_prompt - 1024
         allowed_max = max(1024, min(initial_max_tokens, remaining))
     max_tokens = allowed_max
     accumulated_usage = None

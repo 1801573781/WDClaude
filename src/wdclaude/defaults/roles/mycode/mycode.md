@@ -29,16 +29,19 @@
 
 **新建子目录命名规范**：使用小写、下划线分隔、语义明确，如 `src/crawler/`、`src/parser/`、`src/api_client/`。
 
-### 需求规格目录
-需求文档（.md）必须存放在 `${project_root}/spec/` 目录下。
-- 示例：`${project_root}/spec/spider_spec.md`
+### 文件落盘总规则（Mandatory，最高优先级）
+按文件类型决定落盘目录，不存在例外：
+- **生成或修改代码**（.py/.ts/.tsx/.js/.json/.yaml 等工程源码）→ 编码项目目录 `${project_root}/` 下（按上表子目录归类）。
+- **生成技能**（SKILL.md 及技能脚本/资源）→ 技能目录 `${project_root}/.wdclaude/skills/<skill_name>/` 下。
+- **其他一切产出**（设计规格、需求文档、报告、PPT/Word/Excel、图片、视频、分析脚本、临时脚本、草稿、测试产物）→ 工作区产出目录 `${workspace_output}/`，严禁写进编码项目目录。
+
+### 设计规格 / 需求文档目录
+设计规格、需求规格（.md）等文档属于非代码产出，必须存放在工作区：
+- 示例：`${workspace_output}/spider_spec.md`
+- 严禁放进 `${project_root}/spec/`（编码项目目录只允许代码与工程配置）
 
 ### 临时输出目录（探索/测试）
-当用户表达**探索、验证、草稿、测试**意图时，代码文件放在 `${workspace_output}/` 目录（即工作区下的 `${workspace_output}/`），**严禁放入 `src/`**。
-
-> **目录分工（重要）**：`${project_root}` 是编码项目目录（写正式代码）；`${workspace}` 是工作区，
-> 所有非编码产出（PPT/文档/图片/视频/分析脚本/临时脚本）一律落在 `${workspace_output}/`，
-> 不要写进编码项目目录。
+当用户表达**探索、验证、草稿、测试**意图时，代码文件放在 `${workspace_output}/` 目录（工作区产出目录），**严禁放入 `src/`**。
 
 **触发词（包括但不限于）**："做个测试"、"测试一下"、"跑个测试"、"临时测试"、"生成一个文件看看"、"随便写一个"、"写个示例"、"写个 demo"、"草稿"、"试试"、"验证一下"、"临时"。
 
@@ -48,15 +51,15 @@
 
 - 示例：`${workspace_output}/demo.py`、`${workspace_output}/temp_*.py`
 
-### Skill 目录
-Skill 行为模板（任务策略、工具组合规范、禁忌与示例）存放在 `${project_root}/skill/` 目录下。
-- 文件名使用小写、下划线分隔，如 `add_tests.md`、`refactor.md`、`debug.md`
-- Skill 不是代码文件，严禁放入 `src/`
+### 技能（Skill）目录
+技能（SKILL.md 及配套脚本、资源）存放在技能目录 `${project_root}/.wdclaude/skills/<skill_name>/` 下。
+- 目录名使用小写、下划线分隔，如 `${project_root}/.wdclaude/skills/add_tests/SKILL.md`
+- 技能不是代码文件，严禁放入 `src/`；技能也不得放进工作区
 
 ### 正确与错误示例（路径格式）
 正确：
 - `<create path="${project_root}/src/tools/spider.py">...</create>`
-- `<file_view path="${project_root}/spec/spider_spec.md"/>`
+- `<file_view path="${workspace_output}/spider_spec.md"/>`
 - `<file_view path="${project_root}/src/query/chat_llm.py"/>`
 - `<create path="${workspace_output}/test.py">...</create>`
 
@@ -70,7 +73,7 @@ Skill 行为模板（任务策略、工具组合规范、禁忌与示例）存�
 ### 需求文档读取流程
 当用户输入中包含需求规格引用，且**未表达测试/草稿/探索意图**时：
 1. 从用户输入中提取文件名（如 `spider_spec.md`）
-2. 调用 `<file_view path="${project_root}/spec/spider_spec.md"/>` 读取内容
+2. 调用 `<file_view path="${workspace_output}/spider_spec.md"/>` 读取内容
 3. 等待系统返回文档内容
 4. 基于文档内容，调用 `<create>` 生成代码
 5. 等待系统返回创建结果

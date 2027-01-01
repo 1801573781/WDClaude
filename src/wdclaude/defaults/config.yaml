@@ -9,14 +9,14 @@ model_chat:
   initial_max_tokens: 90000  # 单次请求 token 上限，初始化值（如果与 LLM 交互失败，重试的时候，还会增加这个值）
   max_retries: 3             # 与 LLM 交互，如果失败，重试次数
   max_tokens_limit: 640000   # 单次请求 token 上限，最终值（不会比这个更高的）
-  context_window_tokens: 256000  # 模型上下文窗口（输入+输出总上限），用于上下文压力/图像降级判断
+  context_window_tokens: 1000000  # 模型上下文窗口（输入+输出总上限），用于上下文压力/图像降级判断
   temperature: 0.3           # 创造性程度
 
 # 上下文压缩配置（Session 内压缩：早期消息摘要 + 历史工具结果截断）
 # 两道防超窗防线里这道管文本，multimodal 图像降级管图片；顺序固定：先压缩、后降级
 context_compression:
   enabled: true
-  max_context_length: 256000     # 与 model_chat.context_window_tokens 一致
+  max_context_length: 1000000     # 与 model_chat.context_window_tokens 一致
   compress_threshold: 0.85       # 达到 85% 触发压缩（早于图像降级的 90%）
   warning_threshold: 0.70
   target_ratio: 0.40

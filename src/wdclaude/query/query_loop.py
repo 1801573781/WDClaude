@@ -372,8 +372,9 @@ class QueryLoop:
         except Exception as e:
             logger.warning(f"记忆维护失败: {e}")
 
-        # 单次请求内是否已做过「超长错误 → 强制压缩」的一次性兜底
-        _force_compressed_once = False
+        # 单次请求内超长错误→强制压缩的兜底次数（每次 Query 重新计数，
+        # 不能跨 Query 累计，否则整个 Session 只允许兜底几次就永久失效）
+        self._force_compress_retries = 0
 
         # 开始跟LLM多次循环交互，目的是为了完成用户任务（user_input）
         while turn < self.max_turns:
@@ -448,25 +449,48 @@ class QueryLoop:
                     # 决定压缩判定」——请求失败时 _last_prompt_tokens 不更新，压缩永远
                     # 等不到触发，于是只能熔断。现在先做一次强制压缩，再用压缩后的
                     # 上下文重试；仅当仍失败时才终止。
-                    if not _force_compressed_once:
-                        _force_compressed_once = True
-                        # 注意：_maybe_compress_context 成功时会就地替换存储层列表
-                        # （replace_messages），因此必须在调用「之前」取旧长度比较；
-                        # 旧写法在调用后再比 self.api_messages.get_msg()，两边是
-                        # 同一个对象，判定恒为 False → 压缩白做、直接熔断。
-                        before_len = len(self.api_messages.get_msg())
+                    if getattr(self, "_force_compress_retries", 0) < 3:
+                        self._force_compress_retries = (
+                            getattr(self, "_force_compress_retries", 0) + 1
+                        )
+                        # 1) 有效窗口按实测下调一档：配置口径可能虚大于服务端真实上限，
+                        #    不下调就会一直拿偏大的分母判定水位，压缩阈值永远踩不中。
+                        try:
+                            comp = getattr(self, "_compressor", None)
+                            if comp is not None and hasattr(comp, "shrink_window"):
+                                new_win = comp.shrink_window(0.85)
+                                self.session.log_dict_info({
+                                    "role": "system",
+                                    "content": f"[上下文压缩] API 报超长，有效窗口下调为 {new_win}"
+                                })
+                        except Exception as e:
+                            logger.warning(f"下调有效窗口失败: {e}")
+                        # 2) 强制压缩（压缩器内部含激进兜底），再按估算 token 是否下降
+                        #    判定压缩是否真的起作用 —— 不能只看列表长度：轻量压缩不改
+                        #    条数，旧判定恒为 False 导致压缩白做、直接熔断。
+                        from wdclaude.memory_ex.context_compressor import (
+                            _estimate_messages_tokens,
+                        )
+                        before_tokens = _estimate_messages_tokens(
+                            self.api_messages.get_msg()
+                        )
                         compressed = self._maybe_compress_context(
                             self.api_messages.get_msg(), force=True
                         )
-                        if compressed and len(compressed) < before_len:
+                        after_tokens = _estimate_messages_tokens(compressed or [])
+                        if compressed and after_tokens < before_tokens:
                             self._last_prompt_tokens = 0
                             self._print_info(
-                                "[上下文压缩] 收到超长错误，已强制压缩上下文，正在重试本次请求"
+                                "[上下文压缩] 收到超长错误，已强制压缩上下文"
+                                "（有效窗口已按实测下调），正在重试本次请求"
                             )
                             self.session.log_dict_info({
                                 "role": "system",
                                 "content": "[上下文压缩] API 报超长 → 强制压缩后重试"
                             })
+                            # 本轮确实压下去一大块 → 归还一次重试额度，允许再试
+                            if after_tokens < before_tokens * 0.9:
+                                self._force_compress_retries -= 1
                             turn -= 1  # 本次未真正完成，退回重来一轮
                             continue
                     self._print_info(
@@ -835,7 +859,30 @@ class QueryLoop:
             logger.warning(f"上下文压缩失败，跳过本次压缩: {e}")
             return msgs
         if not stats:
-            return msgs
+            if not force:
+                return msgs
+            # force=True（API 已实报超长）而常规压缩没产出 stats：
+            # 说明「没内容可压」或水位判定被配置口径带偏 → 直接激进压缩兜底，
+            # 否则这一轮上下文原样再发一次必然 400，只能熔断。
+            try:
+                max_ctx = comp._context_window()
+                reserve = comp._output_reserve(max_ctx)
+                threshold = float(
+                    getattr(comp._compress_config, "compress_threshold", 0.85)
+                )
+                aggr_msgs, aggr_stats = comp._aggressive_compress(
+                    msgs,
+                    self.api_messages.initial_msg_count,
+                    max_ctx,
+                    reserve,
+                    threshold,
+                )
+            except Exception as e:
+                logger.warning(f"激进压缩兜底失败: {e}")
+                aggr_msgs, aggr_stats = None, None
+            if not aggr_stats or not aggr_msgs:
+                return msgs
+            new_msgs, stats = aggr_msgs, aggr_stats
         # 压缩产出的是新列表：不写回存储层的话，下一轮又从旧列表算起，压缩等于没做
         self.api_messages.replace_messages(new_msgs)
         # 压缩重排了消息列表 → 图像锚点同步重排（否则后续降级会替换错位置）
@@ -849,8 +896,11 @@ class QueryLoop:
         # 上一轮的 prompt_tokens 已随压缩作废：清掉，让本轮估算按压缩后的真实列表算
         self._last_prompt_tokens = 0
         try:
+            eff_before = stats.get("ratio_before_with_reserve", stats["ratio_before"])
+            eff_after = stats.get("ratio_after_with_reserve", stats["ratio_after"])
             self._print_info(
                 f"[上下文压缩] {stats['ratio_before']:.0%} → {stats['ratio_after']:.0%}"
+                f"（含输出预留有效水位 {eff_before:.0%} → {eff_after:.0%}）"
                 f"（压缩 {stats.get('compressed_turns', 0)} 条消息，模式 {stats.get('mode', '')}）"
             )
         except Exception:
@@ -911,7 +961,15 @@ class QueryLoop:
                 _real = int(getattr(self, "_last_prompt_tokens", 0) or 0)
                 if _real > 0:
                     est = _real
-                limit = int(getattr(global_cfg.model_chat, "context_window_tokens", 128000) or 128000)
+                # 与压缩器同一口径：取 provider / model_chat / 本地配置三者的最小值，
+                # 避免某一处配置虚高导致压力判定永远不触发（图像把窗口撑爆）。
+                try:
+                    from wdclaude.memory_ex.context_compressor import (
+                        effective_context_window,
+                    )
+                    limit = int(effective_context_window(global_cfg) or 128000)
+                except Exception:  # noqa: BLE001
+                    limit = int(getattr(global_cfg.model_chat, "context_window_tokens", 128000) or 128000)
                 if est > limit * 0.9:
                     self._ctx_pressure_active = True
                 elif est < limit * 0.75:
