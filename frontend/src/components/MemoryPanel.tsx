@@ -609,13 +609,28 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
           </span>
         </div>
         <div className="mem-search-row">
-          <input
-            value={query}
-            placeholder="搜索内容 / 标签 / 来源会话"
-            onChange={(event) => setQuery(event.target.value)}
-          />
+          <div className="mem-search-field">
+            <input
+              value={query}
+              placeholder="搜索内容 / 标签 / 来源会话"
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query && (
+              <button
+                className="mem-search-clear"
+                title="清空已输入的过滤条件"
+                onClick={() => setQuery('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
           {tagFilter && (
-            <button className="mem-tag-clear" onClick={() => setTagFilter('')}>
+            <button
+              className="mem-tag-clear"
+              title="清除标签过滤条件"
+              onClick={() => setTagFilter('')}
+            >
               {tagFilter} ×
             </button>
           )}

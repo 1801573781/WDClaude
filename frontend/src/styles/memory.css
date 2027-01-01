@@ -169,14 +169,48 @@
   margin: 6px 0 8px;
 }
 
+.mem-search-field {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
 .mem-search-row input {
   flex: 1;
+  min-width: 0;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 26px 0 8px;
   font-size: 12px;
   border-radius: 6px;
   border: 1px solid #cfd3da;
   outline: none;
+}
+
+/* 输入框内的清空叉：有输入时才出现，点击清空「内容」过滤条件 */
+.mem-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: #eef1f6;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mem-search-clear:hover {
+  background: #dde2ea;
+  color: #1f2430;
 }
 
 .mem-tag-clear {
