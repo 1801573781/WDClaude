@@ -183,6 +183,7 @@ export const Rest = {
     ),
   memoryRecall: (query: string) => apiPost('/api/memory/recall', { query }),
   memoryAction: (action: string) => apiPost(`/api/memory/${action}`),
+  memoryProgress: () => apiGet('/api/memory/progress'),
 
   bugStats: () => apiGet('/api/bugs/stats'),
   bugList: (limit = 100) => apiGet<{ items: any[] }>(`/api/bugs?limit=${limit}`),

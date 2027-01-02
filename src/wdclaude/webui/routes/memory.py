@@ -207,6 +207,18 @@ async def memory_session_log(request: Request, name: str = "") -> Any:
     return ok(data)
 
 
+@router.get("/progress")
+async def memory_progress(request: Request) -> Any:
+    """记忆长耗时操作（提取/合并精简/进化）的实时进度与预计剩余时间。"""
+
+    deny = require_auth(request)
+    if deny:
+        return deny
+    from ...memory_ex.progress import MemoryProgress
+
+    return ok(MemoryProgress.snapshot())
+
+
 @router.post("/{action}")
 async def memory_action(action: str, request: Request) -> Any:
     """记忆操作：extract / compaction / evolution / embedding / remove。"""

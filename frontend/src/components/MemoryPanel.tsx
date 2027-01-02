@@ -77,6 +77,20 @@ function fmtTime(value: any): string {
   return s.replace('T', ' ').replace('Z', '').slice(0, 19)
 }
 
+const JOB_LABEL: Record<string, string> = {
+  extract: '提取记忆',
+  compaction: '合并精简',
+  evolution: '进化记忆',
+}
+
+function fmtSeconds(sec: number): string {
+  const s = Math.max(0, Math.round(sec))
+  if (s < 60) return `${s} 秒`
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return r ? `${m} 分 ${r} 秒` : `${m} 分`
+}
+
 type MemView = 'main' | 'compactions' | 'evolutions' | 'logs'
 
 interface Props {
@@ -98,6 +112,9 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
   const [query, setQuery] = useState('')
   const [tagFilter, setTagFilter] = useState('')
   const [entryLoading, setEntryLoading] = useState(false)
+  // 从结果卡片点「处理的日志」跳过来时，给目标日志行加高亮，避免过来后不知道是哪一条
+  const [highlightLog, setHighlightLog] = useState('')
+  const highlightLogRef = useRef<HTMLDivElement | null>(null)
 
   // 整理 / 进化
   const [compactions, setCompactions] = useState<any[]>([])
@@ -120,6 +137,20 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
 
   // 待处理事项的三个操作（提取 / 合并精简 / 进化）都是长耗时操作，执行中禁用按钮
   const [pendingBusy, setPendingBusy] = useState('')
+  // 当前长耗时操作的实时进度（来自 /api/memory/progress 轮询）
+  const [jobProgress, setJobProgress] = useState<any>(null)
+  // 最近一次长耗时操作的结果总结（提取 / 合并精简 / 进化做完后留在面板上）
+  const [lastJob, setLastJob] = useState<{
+    label: string
+    text: string
+    ok: boolean
+    logs?: string[]
+    entries?: string[]
+    mergeDetails?: any[]
+    compactionId?: string
+    evolutions?: any[]
+  } | null>(null)
+  const progressTimer = useRef<number | undefined>(undefined)
 
   const reqSeq = useRef(0)
   const debounceRef = useRef<number | undefined>(undefined)
@@ -208,6 +239,15 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
     }
   }, [query, tagFilter])
 
+  // 高亮目标日志出现后滚动到可见位置
+  useEffect(() => {
+    if (!highlightLog) return
+    const timer = window.setTimeout(() => {
+      highlightLogRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [highlightLog, logs, view])
+
   const runRecall = async () => {
     const q = recallQuery.trim()
     if (!q) return
@@ -245,18 +285,62 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
     void loadLogs(0, false)
   }
 
+  const stopProgressPolling = () => {
+    if (progressTimer.current) {
+      window.clearInterval(progressTimer.current)
+      progressTimer.current = undefined
+    }
+  }
+
+  const pollProgress = async () => {
+    try {
+      const res = await Rest.memoryProgress()
+      setJobProgress(res)
+    } catch {
+      /* 轮询失败不影响主流程 */
+    }
+  }
+
+  useEffect(() => () => stopProgressPolling(), [])
+
   const runPending = async (label: string, action: string) => {
     if (pendingBusy) return
     setPendingBusy(action)
+    setJobProgress(null)
+    stopProgressPolling()
+    void pollProgress()
+    progressTimer.current = window.setInterval(() => void pollProgress(), 1000)
     try {
-      await Rest.memoryAction(action)
-      notify(`${label}已完成`, true)
+      const res: any = await Rest.memoryAction(action)
+      // 用后端返回的结果首行做提示：跳过时能直接看到「跳过：所有会话日志已提取」
+      // 这类原因，而不是一律显示「已完成」却看不到任何数字变化
+      const fullText = String(res?.text || '').trim()
+      const firstLine = fullText.split('\n')[0].trim()
+      // 完整结果留在「待处理事项」下方：这次处理了多少、产出多少、跳过原因是什么
+      const data = res?.data || {}
+      const logs: string[] = Array.isArray(data?.processed_logs) ? data.processed_logs : []
+      const entries: string[] = Array.isArray(data?.extracted_ids) ? data.extracted_ids : []
+      const mergeDetails: any[] = Array.isArray(data?.merge_details) ? data.merge_details : []
+      const evolutions: any[] = Array.isArray(data?.evolutions) ? data.evolutions : []
+      setLastJob({
+        label,
+        text: fullText || `${label}已完成`,
+        ok: res?.ok !== false,
+        logs,
+        entries,
+        mergeDetails,
+        evolutions,
+        compactionId: String(data?.compaction_id || ''),
+      })
+      notify(firstLine || `${label}已完成`, true)
       await loadStats()
       await loadEntries(0, query, tagFilter, false)
     } catch (error: any) {
       notify(error?.message || `${label}失败`, false)
     } finally {
+      stopProgressPolling()
       setPendingBusy('')
+      setJobProgress(null)
     }
   }
 
@@ -447,7 +531,11 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
           {!logLoading && logs.length === 0 && <div className="info-line">暂无会话日志</div>}
           <div>
             {logs.map((item, idx) => (
-              <div className="mem-log-row" key={`${item?.name || idx}-${idx}`}>
+              <div
+                className={`mem-log-row${item?.name && item.name === highlightLog ? ' mem-log-row-highlight' : ''}`}
+                key={`${item?.name || idx}-${idx}`}
+                ref={item?.name && item.name === highlightLog ? highlightLogRef : undefined}
+              >
                 <div className="mem-log-main" onClick={() => void openLog(String(item?.name || ''))}>
                   <div className="mem-log-name" title={item?.path}>
                     {item?.name}
@@ -542,6 +630,10 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
       {message && <div className={`panel-toast badge ${okMsg ? 'ok' : 'err'}`}>{message}</div>}
 
       <div className="mem-entry-cards">
+        <button className="mem-entry-card" onClick={goLogs}>
+          <span className="mem-entry-card-title">会话日志 {fmtNum(logCount)} 个</span>
+          <span className="mem-entry-card-desc">看原文 / 定位磁盘 →</span>
+        </button>
         <button className="mem-entry-card" onClick={goCompactions}>
           <span className="mem-entry-card-title">合并精简历史 {fmtNum(compactionCount)} 次</span>
           <span className="mem-entry-card-desc">看每次合并前后 →</span>
@@ -550,14 +642,41 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
           <span className="mem-entry-card-title">进化历史 {fmtNum(evolutionCount)} 次</span>
           <span className="mem-entry-card-desc">看来源与结论 →</span>
         </button>
-        <button className="mem-entry-card" onClick={goLogs}>
-          <span className="mem-entry-card-title">会话日志 {fmtNum(logCount)} 个</span>
-          <span className="mem-entry-card-desc">看原文 / 定位磁盘 →</span>
-        </button>
       </div>
 
       <div className="mem-todo">
         <div className="mem-todo-title">待处理事项</div>
+        {pendingBusy && (
+          <div className="mem-job">
+            <div className="mem-job-line">
+              <span className="mem-job-title">
+                {JOB_LABEL[pendingBusy] || pendingBusy}
+                {jobProgress?.running ? '进行中' : '处理中…'}
+              </span>
+              <span className="mem-job-count">
+                {jobProgress?.running
+                  ? jobProgress?.indeterminate
+                    ? `共 ${fmtNum(jobProgress?.total ?? 0)}${jobProgress?.unit ? ` ${jobProgress.unit}` : ''}`
+                    : `已处理 ${fmtNum(jobProgress?.processed ?? 0)} / 共 ${fmtNum(jobProgress?.total ?? 0)}${jobProgress?.unit ? ` ${jobProgress.unit}` : ''}`
+                  : '准备中…'}
+              </span>
+              <span className="mem-job-eta">
+                {jobProgress?.eta_seconds !== null && jobProgress?.eta_seconds !== undefined
+                  ? `预计还需 ${fmtSeconds(Number(jobProgress.eta_seconds))}`
+                  : `已用时 ${fmtSeconds(Number(jobProgress?.elapsed_ms || 0) / 1000)}`}
+              </span>
+            </div>
+            <div className={`mem-job-bar${jobProgress?.indeterminate ? ' is-indeterminate' : ''}`}>
+              <span style={{ width: `${Math.round(Number(jobProgress?.percent || 0) * 100)}%` }} />
+            </div>
+            <div className="mem-job-stage">
+              {jobProgress?.stage || '准备中…'}
+              {!jobProgress?.indeterminate && jobProgress?.estimate_seconds
+                ? ` · 本次预计约 ${fmtSeconds(Number(jobProgress.estimate_seconds))}`
+                : ''}
+            </div>
+          </div>
+        )}
         <div className="mem-todo-grid">
           <div className="mem-todo-cell">
             <div className="mem-todo-line">
@@ -575,7 +694,12 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
           <div className="mem-todo-cell">
             <div className="mem-todo-line">
               <span className="mem-todo-num">{fmtNum(unconsumedCount)}</span>
-              <span className="mem-todo-name">记忆待合并精简</span>
+              <span
+                className="mem-todo-name"
+                title="这里只统计上次整理之后新增的记忆条数。点「合并精简」会拿全部记忆做一次比对，找出与这些新增记忆重复或同主题的已有记忆并合并；已经整理过的旧记忆之间不会再互相合并，所以合并数量不会超过新增数量太多。"
+              >
+                新增记忆待合并
+              </span>
             </div>
             <button
               className="mem-todo-btn"
@@ -599,6 +723,151 @@ export default function MemoryPanel({ onOpen, onReveal }: Props) {
             </button>
           </div>
         </div>
+        {lastJob && (
+          <div className={`mem-result${lastJob.ok ? '' : ' err'}`}>
+            <div className="mem-result-head">
+              <span className="mem-result-title">{lastJob.label}结果</span>
+              <button className="mem-link" onClick={() => setLastJob(null)}>
+                关闭
+              </button>
+            </div>
+            <div className="mem-result-text" style={{ maxHeight: 260, overflowY: 'auto' }}>
+              {lastJob.text}
+            </div>
+            {(lastJob.mergeDetails?.length ?? 0) > 0 && (
+              <details className="mem-result-merge" open>
+                <summary>
+                  查看合并明细：{lastJob.mergeDetails!.length} 组，哪几条合并成了哪一条
+                </summary>
+                {lastJob.mergeDetails!.map((group, gi) => {
+                  const reasons: string[] = Array.isArray(group?.reason) ? group.reason : []
+                  const from: any[] = Array.isArray(group?.merged_from) ? group.merged_from : []
+                  return (
+                    <div className="mem-merge-group" key={gi}>
+                      <div className="mem-merge-reason">
+                        <span>第 {gi + 1} 组 · 合并原因</span>
+                        {reasons.map((r) => (
+                          <span className="mem-chip" key={r}>
+                            {MERGE_REASON_LABEL[r] || r}
+                          </span>
+                        ))}
+                      </div>
+                      {from.map((src, si) => (
+                        <div className="mem-merge-src" key={src?.id || si}>
+                          <div className="mem-merge-src-label">
+                            原条目 {si + 1}
+                            {src?.id ? `（${src.id}）` : ''}
+                          </div>
+                          <div className="mem-merge-src-text">{src?.content || ''}</div>
+                        </div>
+                      ))}
+                      <div className="mem-merge-down">↓ 合并为</div>
+                      <div className="mem-merge-dst">{group?.merged_into || ''}</div>
+                    </div>
+                  )
+                })}
+                <button
+                  className="mem-link"
+                  onClick={() => {
+                    const target = lastJob.compactionId || ''
+                    setView('compactions')
+                    setOpenCompaction(target)
+                    void loadCompactions()
+                  }}
+                >
+                  在合并精简历史中查看这条记录 →
+                </button>
+              </details>
+            )}
+            {(lastJob.evolutions?.length ?? 0) > 0 && (
+              <details className="mem-result-merge" open>
+                <summary>
+                  查看 {lastJob.evolutions!.length} 条进化结论：点任意一条可在记忆库中定位这条新记忆
+                </summary>
+                {lastJob.evolutions!.map((evo, ei) => {
+                  const conclusion = String(evo?.conclusion || '')
+                  const typeLabel = EVO_TYPE_LABEL[String(evo?.type || '')] || String(evo?.type || '')
+                  const sources: string[] = Array.isArray(evo?.sources) ? evo.sources : []
+                  return (
+                    <div className="mem-merge-group" key={evo?.id || ei}>
+                      <div className="mem-merge-reason">
+                        <span>第 {ei + 1} 条</span>
+                        <span className="mem-chip mem-chip-ok">{typeLabel}</span>
+                        {evo?.confidence !== undefined && (
+                          <span className="mem-chip">
+                            置信度 {Math.round(Number(evo.confidence) * 100)}%
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        className="mem-link"
+                        style={{ textAlign: 'left', whiteSpace: 'normal' }}
+                        title="在记忆库中定位这条新结论"
+                        onClick={() => setQuery(conclusion.slice(0, 24))}
+                      >
+                        {conclusion}
+                      </button>
+                      <div className="mem-merge-src-label">
+                        {sources.length > 0
+                          ? `来源条目：${sources.join('、')}`
+                          : '来源条目：本次模型未给出（可在进化历史里按结论定位）'}
+                      </div>
+                    </div>
+                  )
+                })}
+                <button
+                  className="mem-link"
+                  onClick={() => {
+                    setView('evolutions')
+                    void loadEvolutions()
+                  }}
+                >
+                  在进化历史中查看这次记录 →
+                </button>
+              </details>
+            )}
+            {(lastJob.logs?.length ?? 0) + (lastJob.entries?.length ?? 0) > 0 && (
+              <div className="mem-result-links">
+                {lastJob.logs && lastJob.logs.length > 0 && (
+                  <span className="mem-result-link-row">
+                    <span>处理的日志：</span>
+                    {lastJob.logs.map((name) => (
+                      <button
+                        className="mem-link"
+                        key={name}
+                        title={name}
+                        onClick={() => {
+                          setView('logs')
+                          setLogPreview(null)
+                          setHighlightLog(name)
+                          void loadLogs(0, false)
+                          void openLog(name)
+                        }}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </span>
+                )}
+                {lastJob.entries && lastJob.entries.length > 0 && (
+                  <span className="mem-result-link-row">
+                    <span>提取的记忆：</span>
+                    {lastJob.entries.map((id) => (
+                      <button
+                        className="mem-link"
+                        key={id}
+                        title={`在记忆库中查看 ${id}`}
+                        onClick={() => setQuery(id)}
+                      >
+                        {id}
+                      </button>
+                    ))}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="panel-block mem-entries-block">

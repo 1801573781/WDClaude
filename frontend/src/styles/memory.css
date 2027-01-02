@@ -738,6 +738,170 @@ button.mem-chip {
   cursor: default;
 }
 
+/* 记忆长耗时操作（提取 / 合并精简 / 进化）的实时进度条 */
+.mem-job {
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #c9dcff;
+  background: #f4f8ff;
+}
+
+.mem-job-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: #1f2430;
+}
+
+.mem-job-title {
+  font-weight: 600;
+  color: #2f6fed;
+}
+
+.mem-job-count {
+  color: #1f2430;
+}
+
+.mem-job-eta {
+  margin-left: auto;
+  color: #6b7280;
+}
+
+.mem-job-bar {
+  margin-top: 5px;
+  height: 6px;
+  border-radius: 3px;
+  background: #dfe8fb;
+  overflow: hidden;
+}
+
+.mem-job-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: #2f6fed;
+  transition: width 0.4s ease;
+}
+
+/* 无法按条细分的阶段（整批交模型做语义合并）：进度条停在本阶段，
+   用流动条纹示意「仍在跑」，避免看起来像卡住或已经到 100% */
+.mem-job-bar.is-indeterminate span {
+  background-image: linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.45) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(255, 255, 255, 0.45) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 14px 14px;
+  animation: mem-job-stripes 0.9s linear infinite;
+}
+
+@keyframes mem-job-stripes {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 14px 0;
+  }
+}
+
+.mem-job-stage {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: #6b7280;
+}
+
+/* 上次操作的结果总结（提取 / 合并精简 / 进化做完后留在面板上） */
+.mem-result {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #cfe9d9;
+  background: #f4fbf7;
+}
+
+.mem-result.err {
+  border-color: #f3cfcf;
+  background: #fdf4f4;
+}
+
+.mem-result-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mem-result-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1f7a45;
+}
+
+.mem-result.err .mem-result-title {
+  color: #b42318;
+}
+
+.mem-result-text {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #1f2430;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 结果卡片里的合并明细：直接看到哪几条合并成了哪一条 */
+.mem-result-merge {
+  margin-top: 6px;
+  border-radius: 6px;
+  border: 1px solid #dfe3e9;
+  background: #fff;
+  padding: 6px 8px;
+}
+
+.mem-result-merge > summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: #2f6fed;
+  user-select: none;
+}
+
+.mem-result-merge .mem-merge-group {
+  margin-top: 6px;
+}
+
+.mem-result-merge .mem-link {
+  margin-top: 6px;
+  font-size: 11px;
+}
+
+/* 结果区里的「处理的日志 / 提取的记忆」可点链接行 */
+.mem-result-links {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mem-result-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 11px;
+  color: #6b7280;
+  word-break: break-all;
+}
+
 /* 技术信息：中文名 + 数值 + 一句解释 */
 .mem-tech-row {
   display: flex;
@@ -776,4 +940,21 @@ button.mem-chip {
   background: #fff2e2;
   color: #b45309;
   border-color: #f2d2a8;
+}
+
+/* 从结果卡片跳转过来的目标日志行：整行黄底 + 左侧色条，一眼能认出是哪一条 */
+.mem-log-row.mem-log-row-highlight {
+  background: #fff8d6;
+  box-shadow: inset 3px 0 0 #f0b400;
+  border-radius: 6px;
+  animation: mem-highlight-pulse 1.6s ease-out 1;
+}
+
+@keyframes mem-highlight-pulse {
+  0% {
+    background: #ffe98a;
+  }
+  100% {
+    background: #fff8d6;
+  }
 }

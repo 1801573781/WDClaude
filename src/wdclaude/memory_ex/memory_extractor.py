@@ -65,6 +65,7 @@ class MemoryExtractor:
 
         # 进度回调函数
         self._progress_callback = None
+        self._counts_callback = None
 
         # 错题集实例（延迟注入，用于 caution 类型的双向关联）
         self._problem_base = None
@@ -83,6 +84,18 @@ class MemoryExtractor:
             callback: 回调函数，签名 callback(completed: int, total: int, action: str)
         """
         self._progress_callback = callback
+
+    def set_counts_callback(self, callback):
+        """注入条数进度回调，签名 callback(processed: int, total: int, stage: str)。"""
+        self._counts_callback = callback
+
+    def _report_counts(self, processed: int, total: int, stage: str) -> None:
+        """报告逐个日志的提取进度。"""
+        if self._counts_callback:
+            try:
+                self._counts_callback(int(processed), int(total), str(stage))
+            except Exception:
+                pass
 
     def set_problem_base(self, problem_base):
         """注入错题集实例，用于 caution 类型的双向关联。
@@ -255,7 +268,19 @@ class MemoryExtractor:
             return {"skipped": True, "reason": "无MD会话日志", "processed": 0}
 
         extracted_files = self._read_mem_ext_record()
-        pending_files = [f for f in md_files if f.name not in extracted_files]
+        # 待提取判断不能只看「文件名是否在记录里」：
+        # 已提取过、但之后又追加了新内容的日志（已记录偏移 < 当前文件大小）
+        # 同样是待提取。否则会出现「待提取 5 个，点提取却瞬间返回已全部提取、
+        # 数字一直是 5」的对不上账问题。
+        pending_files = []
+        for f in md_files:
+            try:
+                size = f.stat().st_size
+            except OSError:
+                continue
+            offset = int(extracted_files.get(f.name, 0) or 0)
+            if f.name not in extracted_files or offset < size:
+                pending_files.append(f)
         if not pending_files:
             return {"skipped": True, "reason": "所有MD日志已提取", "processed": 0}
 
@@ -272,6 +297,8 @@ class MemoryExtractor:
         total_llm_none = 0
         total_skipped = 0
         details: List[Dict[str, Any]] = []
+        processed_logs: List[str] = []
+        extracted_ids: List[str] = []
 
         total_files = len(pending_files)
         for file_idx, md_file in enumerate(pending_files, 1):
@@ -280,9 +307,14 @@ class MemoryExtractor:
                     self._progress_callback(file_idx, total_files, "正在处理")
                 except Exception:
                     pass
+            self._report_counts(file_idx - 1, total_files, f"正在处理第 {file_idx}/{total_files} 个日志")
 
+            # 从上次提取到的字节偏移继续读，只处理新增内容；
+            # 记录本次读取到的文件大小，提取成功后按该偏移记账（避免漏读/重读）
             try:
-                raw_content = md_file.read_text(encoding="utf-8")
+                file_size = md_file.stat().st_size
+                prev_offset = int(extracted_files.get(md_file.name, 0) or 0)
+                raw_content = self._read_incremental_content(md_file, prev_offset)
             except Exception as e:
                 logger.warning(f"读取 MD 文件失败 {md_file.name}: {e}")
                 continue
@@ -294,8 +326,9 @@ class MemoryExtractor:
             content_preview = self._extract_content_preview(raw_content)
 
             if not raw_content.strip():
-                self._mark_file_extracted(md_file.name, os.path.getsize(str(md_file)))
+                self._mark_file_extracted(md_file.name, file_size)
                 total_filtered += 1
+                processed_logs.append(md_file.name)
                 details.append({
                     "id": md_file.name, "query_id": 0, "turn": 0,
                     "user_input": user_input, "content_preview": "(空文件)",
@@ -338,9 +371,10 @@ class MemoryExtractor:
                 continue
 
             if not extracted_memories:
-                self._mark_file_extracted(md_file.name, os.path.getsize(str(md_file)))
+                self._mark_file_extracted(md_file.name, file_size)
                 total_llm_none += 1
                 total_processed += 1
+                processed_logs.append(md_file.name)
                 details.append({
                     "id": md_file.name, "query_id": 0, "turn": 0,
                     "user_input": user_input, "content_preview": content_preview,
@@ -358,6 +392,8 @@ class MemoryExtractor:
                 template_entry = {"session_id": session_id, "query_id": 0}
                 new_id = self._write_extracted_memory(template_entry, memory)
                 total_extracted += 1
+                if new_id:
+                    extracted_ids.append(new_id)
 
                 if memory.get("type") == "caution" and memory.get("source_problem_id") and new_id:
                     if self._problem_base:
@@ -368,8 +404,10 @@ class MemoryExtractor:
                 tags_str = "".join(f"[{t}]" for t in memory.get("tags", []))
                 extracted_summaries.append(f"({idx}) {tags_str} {memory.get('content', '')[:300]}")
 
-            self._mark_file_extracted(md_file.name, os.path.getsize(str(md_file)))
+            self._mark_file_extracted(md_file.name, file_size)
             total_processed += 1
+            processed_logs.append(md_file.name)
+            self._report_counts(file_idx, total_files, f"已处理 {file_idx}/{total_files} 个日志")
             reason_lines = [f"提取出 {len(extracted_memories)} 条记忆:"]
             for summary in extracted_summaries:
                 reason_lines.append(f"  {summary}")
@@ -399,6 +437,8 @@ class MemoryExtractor:
             "llm_none": total_llm_none,
             "skipped": total_skipped,
             "details": details,
+            "processed_logs": processed_logs,
+            "extracted_ids": extracted_ids,
         }
 
     def _should_skip_extraction(self, entries: List[Dict]) -> bool:

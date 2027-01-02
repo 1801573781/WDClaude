@@ -27,6 +27,33 @@ logger = logging.getLogger(__name__)
 
 _PROMPT_DIR = Path(__file__).parent / "prompts"
 
+# 进化条目自身携带的类型标签，不作为「主题标签」继承
+_TOPIC_SKIP_TAGS = {
+    "EVOLVED", "HYPOTHESIS", "PATTERN", "GENERALIZED", "RESOLVED", "TREND",
+    "?", "BLOCKED", "TODO_UPDATED",
+}
+
+
+def _topic_tags_from_sources(sources: List[str], batch: List[Dict]) -> List[str]:
+    """从来源条目继承主题标签（频次最高的前 2 个）。
+
+    进化条目的「类型标签」（PATTERN/RESOLVED/...）只说明它是哪种进化，
+    不带主题。此前条目落盘时没有带主题标签，面板上一批进化记忆看起来
+    完全没有标签；这里按来源条目的标签继承，与面板的展示口径一致。
+    """
+    tag_by_id: Dict[str, List[str]] = {}
+    for entry in batch or []:
+        tag_by_id[str(entry.get("id") or "")] = list(entry.get("tags") or [])
+    counter: Dict[str, int] = {}
+    for sid in sources or []:
+        for raw in tag_by_id.get(sid, []):
+            for t in str(raw).split(","):
+                t = t.strip()
+                if not t or t in _TOPIC_SKIP_TAGS:
+                    continue
+                counter[t] = counter.get(t, 0) + 1
+    return [t for t, _ in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:2]]
+
 
 def _load_prompt(filename: str) -> str:
     """加载 Prompt 模板文件。"""
@@ -72,6 +99,7 @@ class MemoryEvolver:
 
         self._llm_chat_fn = None
         self._progress_callback = None
+        self._counts_callback = None
 
     def set_llm_chat_fn(self, fn):
         """注入 LLM 调用函数。"""
@@ -84,6 +112,33 @@ class MemoryEvolver:
             callback: 签名为 callback(batch: int, total_batches: int, stage: str, elapsed: float)
         """
         self._progress_callback = callback
+
+    def set_counts_callback(self, callback):
+        """注入条数进度回调，签名 callback(processed: int, total: int, stage: str)。"""
+        self._counts_callback = callback
+
+    def _report_counts(
+        self,
+        processed: int,
+        total: int,
+        stage: str,
+        indeterminate: bool = False,
+        step: Optional[int] = None,
+        total_steps: Optional[int] = None,
+    ) -> None:
+        """报告逐批处理进度（附带阶段号，可选）。"""
+        if self._counts_callback:
+            try:
+                self._counts_callback(
+                    int(processed), int(total), str(stage), bool(indeterminate), step, total_steps
+                )
+            except TypeError:
+                try:
+                    self._counts_callback(int(processed), int(total), str(stage))
+                except Exception:
+                    pass
+            except Exception:
+                pass
 
     # ===== 公开接口 =====
 
@@ -191,12 +246,24 @@ class MemoryEvolver:
         types_executed = set()
         all_diagnostics: List[Dict] = []
 
+        total_entries = len(unevolved)
+        done_entries = 0
         for batch_idx, batch in enumerate(batches):
             elapsed = (datetime.now() - start_time).total_seconds()
             self._report_progress(batch_idx + 1, total_batches, "进化中", elapsed)
+            # 每批之内再分两步：调用模型（不可按条细分）→ 保存结果
+            self._report_counts(
+                done_entries, total_entries, f"第 {batch_idx + 1}/{total_batches} 批：正在调用模型分析",
+                False, batch_idx * 2 + 1, total_batches * 2,
+            )
 
             # LLM 进化（合并 Prompt，单次调用输出四类结果）
             evolutions, batch_diag = self._evolve_batch(batch)
+            done_entries += len(batch)
+            self._report_counts(
+                done_entries, total_entries, f"第 {batch_idx + 1}/{total_batches} 批完成",
+                False, batch_idx * 2 + 2, total_batches * 2,
+            )
             all_diagnostics.append(batch_diag)
             if evolutions:
                 all_evolutions.extend(evolutions)
@@ -215,6 +282,7 @@ class MemoryEvolver:
 
         elapsed = (datetime.now() - start_time).total_seconds()
         self._report_progress(total_batches, total_batches, "完成", elapsed)
+        self._report_counts(total_entries, total_entries, "完成")
 
         # 统计
         patterns_found = sum(1 for e in all_evolutions if e.get("type") == "PATTERN")
@@ -362,7 +430,7 @@ class MemoryEvolver:
             # 解析四类进化结果
             evolutions = self._parse_combined_response(response, batch)
 
-            # 记录每类解析状态
+            # 记录每类解析状态（用统一的分块函数，兼容中文小标题写法）
             type_map = {
                 "PATTERN": "PATTERN",
                 "CONFLICT": "RESOLVED",
@@ -374,14 +442,10 @@ class MemoryEvolver:
                 if found:
                     diag["parsed_types"][section] = "found"
                 else:
-                    section_match = re.search(
-                        rf"{section}:\s*\n(.*?)(?=\n[A-Z]+:|$)",
-                        response,
-                        re.DOTALL,
-                    )
-                    if not section_match:
+                    block = self._section_block(response, section)
+                    if not block:
                         diag["parsed_types"][section] = "section_not_found"
-                    elif "NONE" in section_match.group(1):
+                    elif "NONE" in block.upper():
                         diag["parsed_types"][section] = "NONE"
                     else:
                         diag["parsed_types"][section] = "parse_error"
@@ -544,39 +608,99 @@ TREND:
 
         return evolutions
 
+    # 四个维度在响应里可能写作英文键（PATTERN:）或中文小标题（===== 1. 模式识别 =====）
+    _SECTION_NAMES: Dict[str, Tuple[str, ...]] = {
+        "PATTERN": ("PATTERN", "模式识别"),
+        "CONFLICT": ("CONFLICT", "矛盾解决"),
+        "GENERALIZATION": ("GENERALIZATION", "归纳通用解法", "归纳"),
+        "TREND": ("TREND", "趋势洞察", "趋势预测"),
+    }
+
+    # 字段名清单：用于界定某个字段值的结束位置（下一个字段行或块结束）
+    _FIELD_LABELS = (
+        "CONCLUSION", "CONFIDENCE", "REASONING", "SOURCES",
+        "RULE", "CASES", "TREND", "PREDICTION",
+    )
+
+    def _section_block(self, response: str, section_name: str) -> str:
+        """截取某个维度对应的文本块。
+
+        兼容三种写法：
+        1. 「PATTERN:\\n- CONCLUSION: ...」
+        2. 「===== 1. 模式识别 (PATTERN) =====\\nPATTERN:\\n...」
+        3. 「===== 1. 模式识别 =====\\n- CONCLUSION: ...」（没有英文键行）
+
+        旧实现用「\\n[A-Z]+:」作为块结束标志，遇到「===== 2. 矛盾解决 =====」
+        这行小标题时停不下来，导致 SOURCES 字段把下一节的标题一起吃进去，
+        序号解析失败、来源条目变成空；而中文小标题开头的响应更是整块找不到。
+        """
+        names = self._SECTION_NAMES.get(section_name, (section_name,))
+        lines = (response or "").split("\n")
+        start_idx = -1
+        inline_rest = ""
+        for i, line in enumerate(lines):
+            s = line.strip()
+            if not s:
+                continue
+            upper = s.upper()
+            hit = any(n.upper() in upper for n in names)
+            is_header = ("=====" in s) or s.startswith("#")
+            is_key_line = s.endswith(":") or s.endswith("：")
+            if not (hit and (is_header or is_key_line)):
+                continue
+            start_idx = i
+            if not is_header and not is_key_line and ":" in s:
+                inline_rest = s.split(":", 1)[1].strip()
+            elif not is_header and is_key_line:
+                # 「PATTERN: - CONCLUSION: xxx」这种把字段写在同一行的情况
+                after = re.split(r"[:：]", s, 1)[-1].strip()
+                inline_rest = after
+            break
+        if start_idx < 0:
+            return ""
+
+        collected: List[str] = []
+        if inline_rest:
+            collected.append(inline_rest)
+        for line in lines[start_idx + 1:]:
+            s = line.strip()
+            if "=====" in s:
+                break
+            if re.match(r"^[A-Z][A-Z /()]{2,}:\s*$", s):
+                # 下一个维度的英文键行
+                if section_name.upper() not in s.upper():
+                    break
+                continue
+            if re.match(r"^[A-Z][A-Z /()]{2,}:\s*-\s*", s):
+                if section_name.upper() not in s.upper():
+                    break
+            collected.append(line)
+        return "\n".join(collected)
+
+    def _field_value(self, block: str, field_name: str) -> str:
+        """从一个维度块中取字段值（多行字段取到下一个字段标签行为止）。"""
+        if not block:
+            return ""
+        labels = "|".join(self._FIELD_LABELS)
+        pattern = rf"-?\s*{field_name}\s*[:：]\s*(.*?)(?=\n\s*-?\s*(?:{labels})\s*[:：]|\Z)"
+        match = re.search(pattern, block, re.DOTALL | re.IGNORECASE)
+        if not match:
+            return ""
+        return match.group(1).strip()
+
     def _parse_section(
         self, response: str, section_name: str, field_name: str
     ) -> Optional[str]:
-        """从响应中解析指定维度的指定字段。
-
-        Args:
-            response: LLM 响应
-            section_name: 维度名（PATTERN/CONFLICT/GENERALIZATION/TREND）
-            field_name: 字段名（CONCLUSION/RULE/TREND）
-
-        Returns:
-            字段值，None 表示未找到或 NONE
-        """
-        # 找到维度块
-        pattern = rf"{section_name}:\s*\n(.*?)(?=\n[A-Z]+:|$)"
-        match = re.search(pattern, response, re.DOTALL)
-        if not match:
+        """从响应中解析指定维度的指定字段（无内容或 NONE 返回 None）。"""
+        block = self._section_block(response, section_name)
+        if not block:
             return None
-
-        block = match.group(1)
-        if "NONE" in block:
+        value = self._field_value(block, field_name)
+        if not value:
             return None
-
-        # 提取字段
-        field_pattern = rf"-?\s*{field_name}:\s*(.+?)(?=\n-|\Z)"
-        field_match = re.search(field_pattern, block, re.DOTALL)
-        if field_match:
-            value = field_match.group(1).strip()
-            if value.upper() == "NONE":
-                return None
-            return value
-
-        return None
+        if value.strip().upper().startswith("NONE"):
+            return None
+        return value.strip()
 
     def _extract_field(
         self, response: str, section_name: str, field_name: str
@@ -585,24 +709,17 @@ TREND:
 
         对于 CONFIDENCE 返回 float，其他返回 str。
         """
-        pattern = rf"{section_name}:\s*\n(.*?)(?=\n[A-Z]+:|$)"
-        match = re.search(pattern, response, re.DOTALL)
-        if not match:
+        block = self._section_block(response, section_name)
+        value = self._field_value(block, field_name) if block else ""
+        if not value:
             return 0.0 if field_name == "CONFIDENCE" else ""
-
-        block = match.group(1)
-        field_pattern = rf"-?\s*{field_name}:\s*(.+?)(?=\n-|\Z)"
-        field_match = re.search(field_pattern, block, re.DOTALL)
-        if field_match:
-            value = field_match.group(1).strip()
-            if field_name == "CONFIDENCE":
-                try:
-                    return float(value)
-                except (ValueError, TypeError):
-                    return 0.0
-            return value
-
-        return 0.0 if field_name == "CONFIDENCE" else ""
+        if field_name == "CONFIDENCE":
+            try:
+                m = re.search(r"[0-9]*\.?[0-9]+", value)
+                return float(m.group(0)) if m else 0.0
+            except (AttributeError, ValueError, TypeError):
+                return 0.0
+        return value.strip()
 
     def _extract_sources(
         self, response: str, section_name: str, batch: List[Dict]
@@ -610,41 +727,49 @@ TREND:
         """提取来源条目 ID。
 
         LLM 返回的是序号（如 1,3,5），需映射为实际条目 ID。
+        SOURCES 可能写成多行或带中文括号说明，只取第一行里的数字。
         """
-        pattern = rf"{section_name}:\s*\n(.*?)(?=\n[A-Z]+:|$)"
-        match = re.search(pattern, response, re.DOTALL)
-        if not match:
+        block = self._section_block(response, section_name)
+        if not block:
             return []
-
-        block = match.group(1)
-        sources_match = re.search(r"-?\s*SOURCES:\s*(.+?)(?=\n-|\Z)", block, re.DOTALL)
-        if not sources_match:
+        raw = self._field_value(block, "SOURCES")
+        if not raw:
             return []
-
-        sources_str = sources_match.group(1).strip()
-        # 解析序号
-        try:
-            indices = [int(x.strip()) for x in re.split(r"[,\s]+", sources_str) if x.strip()]
-        except ValueError:
+        first_line = raw.splitlines()[0].strip()
+        indices: List[int] = []
+        for token in re.split(r"[,，、;；\s]+", first_line):
+            digits = re.findall(r"\d+", token)
+            if digits:
+                try:
+                    indices.append(int(digits[0]))
+                except ValueError:
+                    continue
+        if not indices:
             return []
 
         # 映射为条目 ID（序号是 1-based）
-        source_ids = []
+        source_ids: List[str] = []
         for idx in indices:
             if 1 <= idx <= len(batch):
                 entry_id = batch[idx - 1].get("id", "")
-                if entry_id:
+                if entry_id and entry_id not in source_ids:
                     source_ids.append(entry_id)
 
         return source_ids
 
     # ===== 持久化 =====
 
-    def _write_evolutions(self, evolutions: List[Dict]) -> None:
+    def _write_evolutions(
+        self, evolutions: List[Dict], batch: Optional[List[Dict]] = None
+    ) -> None:
         """将进化结果追加到 Layer 1。
 
         为每条进化结果生成唯一 ID，写入 Layer 1，并同步更新元数据和倒排索引。
         进化条目不带 session_id（不属于特定会话）。
+
+        Args:
+            evolutions: 进化结果列表
+            batch: 本批原始记忆条目，用于按来源继承主题标签
         """
         import uuid
 
@@ -661,6 +786,7 @@ TREND:
             conclusion = evo.get("conclusion", "")
             confidence = evo.get("confidence", 0.0)
             sources = evo.get("sources", [])
+            topic_tags = _topic_tags_from_sources(sources, batch or [])
 
             # 生成唯一 ID
             entry_id = f"evo_{timestamp_str}_{uuid.uuid4().hex[:6]}"
@@ -668,17 +794,21 @@ TREND:
             is_hypothesis = confidence < 0.6
             hypothesis_tag = " [HYPOTHESIS]" if is_hypothesis else ""
 
-            # 格式: - [EVOLVED][TYPE] 结论 (id=xxx)
+            # 格式: - [EVOLVED][TYPE][主题标签] 结论 (id=xxx)
             #        来源: ... | 置信度: ... | 进化时间: ...
-            line = f"- [EVOLVED][{evo_type}]{hypothesis_tag} {conclusion} (id={entry_id})"
+            topic_str = "".join(f"[{t}]" for t in topic_tags)
+            line = f"- [EVOLVED][{evo_type}]{hypothesis_tag}{topic_str} {conclusion} (id={entry_id})"
             line += f"\n  来源: {', '.join(sources[:5])} | 置信度: {confidence:.2f} | 进化时间: {date_str}"
 
             new_lines.append(line)
 
-            # 注册元数据
+            # 注册元数据（主题标签跟在类型标签之后，便于面板按标签筛选）
             tags = ["EVOLVED", evo_type]
             if is_hypothesis:
                 tags.append("HYPOTHESIS")
+            for t in topic_tags:
+                if t not in tags:
+                    tags.append(t)
             self._store.update_metadata_entry(
                 entry_id,
                 tags=tags,

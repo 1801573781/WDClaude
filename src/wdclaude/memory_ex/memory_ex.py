@@ -216,6 +216,36 @@ class MemoryEx(MemoryExInterface):
         """
         self._compactor.set_progress_callback(callback)
 
+    def set_counts_callback(self, callback):
+        """把条数进度回调分发给提取 / 合并精简 / 进化三个子模块。
+
+        回调统一接收四个参数：callback(processed, total, stage, indeterminate)。
+        indeterminate=True 表示该阶段无法按条细分（一次性交模型做语义合并），
+        进度条停在该阶段起点、不做虚假推进。旧的三参数回调仍兼容。
+
+        Args:
+            callback: 签名 callback(processed: int, total: int, stage: str,
+                      indeterminate: bool = False)
+        """
+        if callback is None:
+            self._extractor.set_counts_callback(None)
+            self._compactor.set_counts_callback(None)
+            self._evolver.set_counts_callback(None)
+            return
+
+        def _forward(done, all_count, stage, indeterminate=False, step=None, total_steps=None):
+            try:
+                callback(done, all_count, stage, indeterminate, step, total_steps)
+            except TypeError:
+                try:
+                    callback(done, all_count, stage, indeterminate)
+                except TypeError:
+                    callback(done, all_count, stage)
+
+        self._extractor.set_counts_callback(_forward)
+        self._compactor.set_counts_callback(_forward)
+        self._evolver.set_counts_callback(_forward)
+
     @property
     def raw_prompt_threshold(self) -> int:
         """raw 条目累积提示阈值（已废弃，保留仅为接口兼容）。"""
@@ -430,14 +460,24 @@ class MemoryEx(MemoryExInterface):
             json_path = Path(self._store._base_dir) / "memory" / "mem_ext_record.json"
             old_md_path = Path(self._store._base_dir) / "memory" / "mem_ext_record.md"
 
-            extracted_count = 0
+            # 逐文件判断是否已提取完：记录里保存的是上次提取时的字节偏移，
+            # 只有偏移 ≥ 当前文件大小才算「已提取完」，否则是未提取 / 有新增内容待提取。
+            # （旧实现直接按记录条数相减，会把还没提取完的日志算成已提取）
+            done_count = 0
             if json_path.exists():
                 try:
-                    record = json.loads(json_path.read_text(encoding="utf-8"))
-                    # 统计已提取且有增量内容待提取的文件数
-                    extracted_count = len(record)
+                    record = json.loads(json_path.read_text(encoding="utf-8")) or {}
                 except Exception:
-                    extracted_count = 0
+                    record = {}
+                for md_file in md_files:
+                    try:
+                        raw_offset = record.get(md_file.name)
+                        if raw_offset is None:
+                            continue
+                        if int(raw_offset) >= md_file.stat().st_size:
+                            done_count += 1
+                    except (TypeError, ValueError, OSError):
+                        continue
             elif old_md_path.exists():
                 try:
                     extracted = set(
@@ -445,12 +485,12 @@ class MemoryEx(MemoryExInterface):
                         for line in old_md_path.read_text(encoding="utf-8").splitlines()
                         if line.strip()
                     )
-                    extracted_count = len(extracted)
+                    done_count = sum(1 for md_file in md_files if md_file.name in extracted)
                 except Exception:
-                    extracted_count = 0
+                    done_count = 0
 
-            result["md_extracted"] = extracted_count
-            result["md_pending"] = len(md_files) - extracted_count
+            result["md_extracted"] = done_count
+            result["md_pending"] = max(0, len(md_files) - done_count)
         else:
             result["md_total"] = 0
             result["md_extracted"] = 0
@@ -493,6 +533,26 @@ class MemoryEx(MemoryExInterface):
             "line": text,
         }
 
+    @staticmethod
+    def _parse_ts(text: str) -> float:
+        """把 ISO / compact 时间串解析为时间戳（解析失败返回 0）。"""
+        raw = str(text or "").strip()
+        if not raw:
+            return 0.0
+        for fmt in ("%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y%m%dT%H%M%S"):
+            try:
+                from datetime import datetime as _dt
+
+                return _dt.strptime(raw[:26], fmt).timestamp()
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            from datetime import datetime as _dt
+
+            return _dt.fromisoformat(raw).timestamp()
+        except Exception:  # noqa: BLE001
+            return 0.0
+
     def _metadata_cache(self) -> Dict[str, Any]:
         """取存储层已加载的元数据缓存（只读）。"""
         cache = getattr(self._store, "_metadata_cache", None)
@@ -526,27 +586,31 @@ class MemoryEx(MemoryExInterface):
 
         # 历史进化条目的来源行可能已丢失，回退到 evolution_logs 按结论内容找回来源
         sources_by_conclusion: Dict[str, List[str]] = {}
-        # 再兜底：按进化批次（evo_YYYYMMDD_HHMM）汇总当次消费条目的标签
-        log_tag_buckets: Dict[str, List[str]] = {}
+        # 再兜底：按进化批次汇总当次消费条目的标签（用时间戳匹配，而不是 id 前缀）。
+        # 进化日志的 evolution_id 取「开始时刻」，而条目 id 取「写入时刻」，
+        # 两者可能跨分钟（09:08:58 → 09:09:11），按前缀匹配永远对不上。
+        log_tag_buckets: List[Dict[str, Any]] = []
         logs = self._metadata_cache().get("evolution_logs", []) or []
         for log in logs:
             for evo in log.get("evolutions", []) or []:
                 ck = str(evo.get("conclusion") or "").strip()[:40]
                 if ck:
                     sources_by_conclusion[ck] = list(evo.get("sources") or [])
-            bucket = str(log.get("evolution_id") or "")[:17]
-            if bucket:
-                counter_b: Dict[str, int] = {}
-                for ce in log.get("consumed_entries", []) or []:
-                    for raw_t in ce.get("tags", []) or []:
-                        for t in str(raw_t).split(","):
-                            t = t.strip()
-                            if not t or t in skip_tags or t in {"?", "BLOCKED", "TODO_UPDATED"}:
-                                continue
-                            counter_b[t] = counter_b.get(t, 0) + 1
-                log_tag_buckets[bucket] = [
-                    t for t, _ in sorted(counter_b.items(), key=lambda kv: (-kv[1], kv[0]))[:2]
-                ]
+            counter_b: Dict[str, int] = {}
+            for ce in log.get("consumed_entries", []) or []:
+                for raw_t in ce.get("tags", []) or []:
+                    for t in str(raw_t).split(","):
+                        t = t.strip()
+                        if not t or t in skip_tags or t in {"?", "BLOCKED", "TODO_UPDATED"}:
+                            continue
+                        counter_b[t] = counter_b.get(t, 0) + 1
+            if counter_b:
+                log_tag_buckets.append({
+                    "ts": self._parse_ts(str(log.get("timestamp") or "")),
+                    "tags": [
+                        t for t, _ in sorted(counter_b.items(), key=lambda kv: (-kv[1], kv[0]))[:2]
+                    ],
+                })
 
         items: List[Dict[str, Any]] = []
         for idx, line in enumerate(lines):
@@ -591,7 +655,14 @@ class MemoryEx(MemoryExInterface):
                     for t, _ in sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:2]
                 ]
                 if not inherited:
-                    inherited = log_tag_buckets.get(str(parsed["id"])[:17], [])
+                    # 按条目创建时间找最近的进化批次（5 分钟内）
+                    entry_ts = self._parse_ts(str(meta.get("created_at") or ""))
+                    best_gap = 300.0
+                    for bucket_info in log_tag_buckets:
+                        gap = abs(entry_ts - float(bucket_info.get("ts") or 0.0))
+                        if gap < best_gap:
+                            best_gap = gap
+                            inherited = list(bucket_info.get("tags") or [])
                 for t in inherited:
                     if t not in tags:
                         tags.append(t)

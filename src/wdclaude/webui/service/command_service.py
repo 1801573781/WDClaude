@@ -174,44 +174,121 @@ class CommandService:
         memory = self._memory()
         if memory is None:
             return {"ok": False, "summary": "记忆模块不可用", "text": "记忆模块不可用"}
-        result = memory.extract() if hasattr(memory, "extract") else {}
-        data = result if isinstance(result, dict) else {"result": result}
+        from ...memory_ex.progress import MemoryProgress, estimate_action_seconds
+
+        total = self._pending_extract_count(memory)
+        estimate = estimate_action_seconds(memory, "extract", total)
+        MemoryProgress.start("extract", total, "个会话日志", estimate, stage="准备提取")
+        if hasattr(memory, "set_counts_callback"):
+            try:
+                memory.set_counts_callback(
+                    lambda done, all_count, stage, indeterminate=False, step=None, total_steps=None, unit=None: MemoryProgress.update(
+                        processed=done,
+                        total=all_count,
+                        stage=stage,
+                        indeterminate=bool(indeterminate),
+                        step=step,
+                        total_steps=total_steps,
+                        unit=unit,
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        ok_flag = True
+        data: Dict[str, Any] = {}
+        text = ""
+        try:
+            result = memory.extract() if hasattr(memory, "extract") else {}
+            data = result if isinstance(result, dict) else {"result": result}
+            text = _format_extract_text(data)
+        except Exception as exc:  # noqa: BLE001
+            ok_flag = False
+            data = {"error": str(exc)}
+            text = f"记忆提取失败：{exc}"
+        finally:
+            try:
+                if hasattr(memory, "set_counts_callback"):
+                    memory.set_counts_callback(None)
+            except Exception:  # noqa: BLE001
+                pass
+            MemoryProgress.finish(ok_flag, text)
         return {
-            "ok": True,
-            "summary": "记忆提取完成",
+            "ok": ok_flag,
+            "summary": "记忆提取完成" if ok_flag else "记忆提取失败",
             "data": data,
-            "text": _format_extract_text(data),
+            "text": text,
         }
+
+    @staticmethod
+    def _pending_extract_count(memory: Any) -> int:
+        """待提取的会话日志数量（用于进度总量与耗时估算）。"""
+        try:
+            stats = memory.stats() if hasattr(memory, "stats") else {}
+            return int((stats or {}).get("md_pending", 0) or 0)
+        except Exception:  # noqa: BLE001
+            return 0
 
     def _mem_compaction(self, arg: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
         memory = self._memory()
         if memory is None:
             return {"ok": False, "summary": "记忆模块不可用", "text": "记忆模块不可用"}
+        from ...memory_ex.progress import MemoryProgress, estimate_action_seconds
+
+        total_entries = 0
+        pending_entries = 0
+        try:
+            stats_now = memory.stats() if hasattr(memory, "stats") else {}
+            total_entries = int((stats_now or {}).get("layer1_entries", 0) or 0)
+            pending_entries = int((stats_now or {}).get("unconsumed", 0) or 0)
+        except Exception:  # noqa: BLE001
+            total_entries = 0
+            pending_entries = 0
+        # 进度总量一律用「待合并的新增条数」：面板上方的待处理数字就是新增条数，
+        # 全库条数只是比对参照，若显示「共 189 条记忆 / 条新增记忆」会让人误以为
+        # 每次都要把整库重跑一遍。
+        progress_total = pending_entries
+        progress_unit = "条新增记忆"
+        estimate = estimate_action_seconds(memory, "compaction", progress_total)
+        MemoryProgress.start(
+            "compaction", progress_total, progress_unit, estimate, stage="准备合并精简"
+        )
+        if hasattr(memory, "set_counts_callback"):
+            try:
+                memory.set_counts_callback(
+                    lambda done, all_count, stage, indeterminate=False, step=None, total_steps=None, unit=None: MemoryProgress.update(
+                        processed=done,
+                        total=all_count,
+                        stage=stage,
+                        indeterminate=bool(indeterminate),
+                        step=step,
+                        total_steps=total_steps,
+                        unit=unit,
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                pass
         fn = getattr(memory, "compact_detailed", None) or getattr(memory, "compact", None)
-        result = fn() if callable(fn) else {}
-        data = result if isinstance(result, dict) else {"result": result}
+        ok_flag = True
+        data: Dict[str, Any] = {}
+        try:
+            result = fn() if callable(fn) else {}
+            data = result if isinstance(result, dict) else {"result": result}
+        except Exception as exc:  # noqa: BLE001
+            ok_flag = False
+            data = {"error": str(exc)}
+        finally:
+            try:
+                if hasattr(memory, "set_counts_callback"):
+                    memory.set_counts_callback(None)
+            except Exception:  # noqa: BLE001
+                pass
+            if ok_flag:
+                text = _format_compaction_text(data)
+            else:
+                text = f"记忆合并精简失败：{data.get('error', '')}"
+            MemoryProgress.finish(ok_flag, text)
         merged = int(data.get("merged", 0) or 0)
-        evicted = int(data.get("evicted", 0) or 0)
-        before = data.get("layer1_before", 0)
-        after = data.get("layer1_after", 0)
-        duration = data.get("duration_ms", 0)
-        skipped = bool(data.get("skipped"))
-        reduction = int(data.get("reduction", max(0, int(before or 0) - int(after or 0))) or 0)
-        # 文案面向普通用户：不再出现「Layer 1」「xxx ms」这类内部术语，
-        # 统一说「记忆条数」「秒/毫秒」
-        if skipped:
-            head = "记忆合并精简跳过：上次合并精简后记忆内容没有变化"
-            count_line = f"  当前记忆条数：{before} 条"
-        else:
-            parts = []
-            if reduction > 0:
-                parts.append(f"合并减少 {reduction} 条")
-            if evicted > 0:
-                parts.append(f"淘汰 {evicted} 条")
-            head = "记忆合并精简完成：" + ("，".join(parts) if parts else "没有需要合并或淘汰的记忆")
-            count_line = f"  记忆条数：{before} 条 → {after} 条"
-        duration_text = _format_duration_text(duration)
-        text = f"{head}\n{count_line}\n  耗时：{duration_text}"
+        head = text.splitlines()[0] if text else "记忆合并精简完成"
         return {
             "ok": True,
             "summary": head,
@@ -223,13 +300,53 @@ class CommandService:
         memory = self._memory()
         if memory is None:
             return {"ok": False, "summary": "记忆模块不可用", "text": "记忆模块不可用"}
+        from ...memory_ex.progress import MemoryProgress, estimate_action_seconds
+
+        total = 0
+        try:
+            stats_now = memory.stats() if hasattr(memory, "stats") else {}
+            total = int((stats_now or {}).get("unevolved", 0) or 0)
+        except Exception:  # noqa: BLE001
+            total = 0
+        estimate = estimate_action_seconds(memory, "evolution", total)
+        MemoryProgress.start("evolution", total, "条记忆", estimate, stage="准备进化")
+        if hasattr(memory, "set_counts_callback"):
+            try:
+                memory.set_counts_callback(
+                    lambda done, all_count, stage, indeterminate=False, step=None, total_steps=None, unit=None: MemoryProgress.update(
+                        processed=done,
+                        total=all_count,
+                        stage=stage,
+                        indeterminate=bool(indeterminate),
+                        step=step,
+                        total_steps=total_steps,
+                        unit=unit,
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                pass
         fn = getattr(memory, "evolve", None)
-        result = fn() if callable(fn) else {}
-        data = result if isinstance(result, dict) else {"result": result}
-        text = _format_evolution_text(data)
+        ok_flag = True
+        data: Dict[str, Any] = {}
+        text = ""
+        try:
+            result = fn() if callable(fn) else {}
+            data = result if isinstance(result, dict) else {"result": result}
+            text = _format_evolution_text(data)
+        except Exception as exc:  # noqa: BLE001
+            ok_flag = False
+            data = {"error": str(exc)}
+            text = f"记忆进化失败：{exc}"
+        finally:
+            try:
+                if hasattr(memory, "set_counts_callback"):
+                    memory.set_counts_callback(None)
+            except Exception:  # noqa: BLE001
+                pass
+            MemoryProgress.finish(ok_flag, text.splitlines()[0] if text else "")
         return {
-            "ok": True,
-            "summary": text.splitlines()[0] if text else "记忆进化完成",
+            "ok": ok_flag,
+            "summary": text.splitlines()[0] if text else ("记忆进化完成" if ok_flag else "记忆进化失败"),
             "data": data,
             "text": text,
         }
@@ -524,6 +641,52 @@ def _format_extract_text(data: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_compaction_text(data: Dict[str, Any]) -> str:
+    """合并精简结果文案：说清楚合并了几组、淘汰几条、前后条数与耗时。"""
+    skipped = bool(data.get("skipped"))
+    before = data.get("layer1_before", 0)
+    after = data.get("layer1_after", 0)
+    duration_text = _format_duration_text(data.get("duration_ms", 0))
+    if skipped:
+        return (
+            "记忆合并精简跳过：上次合并精简后记忆内容没有变化\n"
+            f"  当前记忆条数：{before} 条\n"
+            f"  耗时：{duration_text}"
+        )
+    merged_groups = int(data.get("merged_groups", data.get("merged", 0)) or 0)
+    merged_entries = int(data.get("merged", 0) or 0)
+    evicted = int(data.get("evicted", 0) or 0)
+    reduction = int(data.get("reduction", max(0, int(before or 0) - int(after or 0))) or 0)
+    lines = ["记忆合并精简完成"]
+    if reduction > 0 or merged_groups > 0:
+        detail = f"合并 {merged_groups} 组"
+        if merged_entries and merged_groups:
+            detail += f"：{merged_entries} 条内容重复的记忆合成 {merged_groups} 条"
+        if reduction > 0:
+            detail += f"，共减少 {reduction} 条"
+        lines.append("  " + detail)
+    if evicted > 0:
+        lines.append(f"  淘汰 {evicted} 条低价值记忆")
+    if (reduction <= 0 and merged_groups <= 0) and evicted <= 0:
+        lines.append("  没有需要合并或淘汰的记忆")
+    lines.append(f"  记忆条数：{before} 条 → {after} 条")
+    rejected = int(data.get("rejected_groups", 0) or 0)
+    if rejected:
+        lines.append(
+            f"  另有 {rejected} 组被判定为「把不相关记忆拼在一起」的合并建议，已自动跳过"
+        )
+    lines.append(f"  耗时：{duration_text}")
+    return "\n".join(lines)
+
+
+EVO_TYPE_LABELS: Dict[str, str] = {
+    "PATTERN": "模式识别",
+    "RESOLVED": "冲突消解",
+    "GENERALIZED": "归纳通用规律",
+    "TREND": "趋势预测",
+}
+
+
 def _format_evolution_text(data: Dict[str, Any]) -> str:
     """记忆进化结果文案（与 CLI 输出口径一致）。"""
     if data.get("skipped"):
@@ -533,19 +696,46 @@ def _format_evolution_text(data: Dict[str, Any]) -> str:
             return f"记忆进化跳过：待进化记录不足（当前 {count} 条，未达到积累量阈值）"
         return f"记忆进化跳过：{reason or '无可进化内容'}"
     inner = data.get("stats") if isinstance(data.get("stats"), dict) else {}
+    generated = int(inner.get("evolutions_generated", 0) or 0)
+    consumed = int(inner.get("layer0_consumed", 0) or 0)
+    duration_text = _format_duration_text(data.get("duration_ms", 0))
     lines = [
         "记忆进化完成",
-        f"  消费记录：{int(inner.get('layer0_consumed', 0) or 0)} 条",
-        f"  生成认知：{int(inner.get('evolutions_generated', 0) or 0)} 条",
-        f"  模式识别：{int(inner.get('patterns_found', 0) or 0)} 个",
-        f"  矛盾解决：{int(inner.get('conflicts_resolved', 0) or 0)} 个",
-        f"  归纳规则：{int(inner.get('generalizations_found', 0) or 0)} 条",
-        f"  趋势洞察：{int(inner.get('trends_found', 0) or 0)} 个",
+        f"  处理原始记忆：{consumed} 条",
+        f"  生成新结论：{generated} 条"
+        + ("" if generated else "（本次没有归纳出新的结论，原始记忆已标记为已进化）"),
+        f"  模式识别：{int(inner.get('patterns_found', 0) or 0)} 条",
+        f"  冲突消解：{int(inner.get('conflicts_resolved', 0) or 0)} 条",
+        f"  归纳通用规律：{int(inner.get('generalizations_found', 0) or 0)} 条",
+        f"  趋势预测：{int(inner.get('trends_found', 0) or 0)} 条",
     ]
-    for evo in (data.get("evolutions") or [])[:5]:
+    # 各批次 LLM 调用是否正常：失败/超时的批次等于这部分记忆「没进化出结果」
+    diags = data.get("diagnostics") if isinstance(data.get("diagnostics"), list) else []
+    if diags:
+        failed = [d for d in diags if isinstance(d, dict) and d.get("llm_status") not in ("success", None)]
+        if failed:
+            lines.append(
+                f"  未产出结论的批次：{len(failed)}/{len(diags)} 批（模型调用失败或超时，"
+                f"这些原始记忆已标记为已进化，不会自动重试）"
+            )
+    consumed_ids = [
+        str(e.get("id") or "") for e in (data.get("consumed_entries") or []) if isinstance(e, dict)
+    ]
+    if consumed_ids:
+        lines.append(f"  参与进化的原始条目：{len([i for i in consumed_ids if i])} 条（已标记为已进化）")
+    lines.append(f"  耗时：{duration_text}")
+    evolutions = [e for e in (data.get("evolutions") or []) if isinstance(e, dict)]
+    for i, evo in enumerate(evolutions, 1):
         conclusion = str(evo.get("conclusion") or "").strip()
-        if conclusion:
-            lines.append(f"  - [{evo.get('type', '')}] {conclusion[:80]}")
+        if not conclusion:
+            continue
+        evo_type = EVO_TYPE_LABELS.get(str(evo.get("type") or ""), str(evo.get("type") or ""))
+        sources = evo.get("sources") if isinstance(evo.get("sources"), list) else []
+        lines.append(f"  {i}. [{evo_type}] {conclusion}")
+        if sources:
+            lines.append(f"     来源：{', '.join(str(s) for s in sources[:8])}")
+        else:
+            lines.append("     来源：本次模型未给出具体来源条目")
     return "\n".join(lines)
 
 
